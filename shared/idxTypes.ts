@@ -97,6 +97,23 @@ export interface AraWatchInfo {
   riskNote: string;
 }
 
+export type MultiBaggerStage = 'SIAP_BREAKOUT' | 'BASE_AKUMULASI' | 'TIDAK';
+
+export interface MultiBaggerAnalysis {
+  isCandidate: boolean;
+  stage: MultiBaggerStage;
+  score: number;
+  totalSymptoms: number;
+  upDownVolumeRatio15d: number;
+  distanceFrom6mHighPct: number;
+  recoveryFrom6mLowPct: number;
+  pivotPrice: number;
+  obvBreakout: boolean;
+  headline: string;
+  trailingStrategy: string;
+  symptoms: ConfluenceCheck[];
+}
+
 export interface BsjpBacktestStats {
   sampleCount: number; // Number of historical BSJP-like days in last 6 months
   winRateNextDayPct: number; // % of times next day's High >= +1.5% above close
@@ -181,6 +198,7 @@ export interface StockAnalysis {
   manipulationFlags: string[];
   invisiblePatterns: InvisiblePattern[];
   araWatch: AraWatchInfo;
+  multiBagger: MultiBaggerAnalysis;
   bsjp: BsjpAnalysis;
   macroAlignment: StockMacroAlignment;
   indicators: TechnicalSnapshot;
@@ -220,6 +238,7 @@ export interface MarketScanResponse {
     alertKeluarCount: number;
     pantauCount: number;
     araWatchCount: number;
+    multiBaggerCount: number;
     trapBlockedCount: number;
     bsjpPriorityCount: number;
     bsjpCandidateCount: number;
@@ -311,6 +330,19 @@ export interface CronScanReport {
     stage: AraWatchInfo['stage'];
     headline: string;
     araPriceEstimate: number;
+  }>;
+  multiBaggerCandidates: Array<{
+    symbol: string;
+    lastClose: number;
+    changePct: number;
+    stage: MultiBaggerStage;
+    score: number;
+    totalSymptoms: number;
+    upDownVolumeRatio15d: number;
+    pivotPrice: number;
+    ema20: number;
+    cutLoss: number;
+    headline: string;
   }>;
   exitAlerts: Array<{
     symbol: string;

@@ -26,6 +26,7 @@ export function BsjpView({
   onAddToPortfolio,
 }: BsjpViewProps) {
   const [showMode, setShowMode] = useState<'QUALIFIED' | 'ALL'>('QUALIFIED');
+  const [affordableOnly, setAffordableOnly] = useState(false);
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
 
   const sortedStocks = useMemo(() => {
@@ -41,11 +42,10 @@ export function BsjpView({
   }, [stocks]);
 
   const visibleStocks = useMemo(() => {
-    if (showMode === 'QUALIFIED') {
-      return sortedStocks.filter((s) => s.bsjp.qualified);
-    }
-    return sortedStocks;
-  }, [sortedStocks, showMode]);
+    const base =
+      showMode === 'QUALIFIED' ? sortedStocks.filter((s) => s.bsjp.qualified) : sortedStocks;
+    return affordableOnly ? base.filter((s) => s.lastClose <= 1500) : base;
+  }, [sortedStocks, showMode, affordableOnly]);
 
   const activeStock = useMemo(() => {
     if (visibleStocks.length === 0) return sortedStocks[0] ?? null;
@@ -120,7 +120,7 @@ export function BsjpView({
             {stats.qualifiedCount} emiten
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Dari {stocks.length} emiten likuid BEI (&ge; Rp 8 M/hari)
+            Dari {stocks.length} emiten likuid BEI (&ge; Rp 3 M/hari)
           </div>
         </div>
 
@@ -161,7 +161,7 @@ export function BsjpView({
         Setiap emiten diuji langsung terhadap seluruh histori candle 6 bulan terakhir untuk menghitung
         probabilitas nyata (<span className="font-medium">Win Rate H+1 &ge; +1,5%</span>, frekuensi{' '}
         <span className="font-medium">Gap Up</span>, dan rata-rata risiko turun besok). Saham harga{' '}
-        <span className="font-mono">&le; Rp 50</span> (FCA) atau likuiditas di bawah Rp 8 Miliar/hari
+        <span className="font-mono">&le; Rp 50</span> (FCA) atau likuiditas di bawah Rp 3 Miliar/hari
         otomatis diblokir agar Anda tidak terjebak ARB terkunci.
       </div>
 
@@ -177,7 +177,20 @@ export function BsjpView({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800/80">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAffordableOnly((prev) => !prev)}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                affordableOnly
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+              }`}
+            >
+              {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 1.500)' : 'Modal < 2 Jt (≤ Rp 1.500)'}
+            </button>
+
+            <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800/80">
             <button
               type="button"
               onClick={() => setShowMode('QUALIFIED')}
@@ -200,6 +213,7 @@ export function BsjpView({
             >
               Semua Emiten ({stocks.length})
             </button>
+          </div>
           </div>
         </div>
 

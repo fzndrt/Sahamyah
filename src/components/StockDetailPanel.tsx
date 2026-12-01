@@ -55,7 +55,7 @@ export function StockDetailPanel({
   onAddToPortfolio,
   isTracked,
 }: StockDetailPanelProps) {
-  const { tradePlan, indicators, araWatch } = stock;
+  const { tradePlan, indicators, araWatch, multiBagger } = stock;
 
   // News sentiment state (fetched on-demand per selected stock with automatic server failover)
   const [sentiment, setSentiment] = useState<SentimentReport | null>(null);
@@ -427,6 +427,74 @@ export function StockDetailPanel({
                 aktif pada sesi terakhir.
               </p>
             )}
+          </div>
+
+          {/* Stage-2 Multi-Bagger & Institutional Accumulation Symptoms */}
+          <div className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Radar Multi-Bagger (6 Gejala Akumulasi Stage-2)
+              </h3>
+              <span
+                className={`font-mono text-xs font-semibold tabular-nums ${
+                  multiBagger.stage === 'SIAP_BREAKOUT'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : multiBagger.stage === 'BASE_AKUMULASI'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {multiBagger.stage === 'SIAP_BREAKOUT'
+                  ? 'SIAP BREAKOUT STAGE-2'
+                  : multiBagger.stage === 'BASE_AKUMULASI'
+                    ? 'BASE AKUMULASI'
+                    : 'BELUM AKTIF'}{' '}
+                ({multiBagger.score}/{multiBagger.totalSymptoms})
+              </span>
+            </div>
+
+            <div className="mt-3 border border-slate-200 bg-slate-50/70 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                {multiBagger.headline}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
+                <span>Pivot 60H: {formatRp(multiBagger.pivotPrice)}</span>
+                <span aria-hidden="true">·</span>
+                <span>Vol Naik/Turun 15H: {multiBagger.upDownVolumeRatio15d.toFixed(2)}x</span>
+                <span aria-hidden="true">·</span>
+                <span>Dari 6M High: {multiBagger.distanceFrom6mHighPct.toFixed(1)}%</span>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                <strong className="text-slate-800 dark:text-slate-200">Strategi Hold Besar:</strong>{' '}
+                {multiBagger.trailingStrategy}
+              </p>
+            </div>
+
+            <ul className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {multiBagger.symptoms.map((sym) => (
+                <li key={sym.label} className="flex items-start gap-2 text-xs">
+                  {sym.passed ? (
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                  )}
+                  <div>
+                    <div
+                      className={
+                        sym.passed
+                          ? 'font-medium text-slate-900 dark:text-slate-100'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }
+                    >
+                      {sym.label}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {sym.detail}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
 
           {/* Live News Sentiment Panel (Google News ID Primary + Yahoo RSS Failover) */}

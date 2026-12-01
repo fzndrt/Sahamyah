@@ -417,7 +417,7 @@ export async function scanIdxMarket(options?: {
             .map((s) => normalizeIdxSymbol(s))
             .filter((s): s is string => s !== null)
         )
-      ).slice(0, 45)
+      ).slice(0, 120)
     : IDX_UNIVERSE.map((s) => s.symbol);
 
   const cacheKey = requestedSymbols.join(',');
@@ -444,8 +444,8 @@ export async function scanIdxMarket(options?: {
   }
   macroRadar = macroOutcome;
 
-  // Batch size 8 keeps full 39-stock scan crisp (~2-3s) even on Vercel serverless
-  const settled = await runInBatches(requestedSymbols, 8, async (symbol) => {
+  // Batch size 14 keeps full 104-stock scan fast (~2-3s) even on Vercel serverless
+  const settled = await runInBatches(requestedSymbols, 14, async (symbol) => {
     return await fetchSingleStockAnalysis(
       symbol,
       options?.forceRefresh,
@@ -533,6 +533,7 @@ export async function scanIdxMarket(options?: {
       alertKeluarCount: stocks.filter((s) => s.signal === 'ALERT_KELUAR').length,
       pantauCount: stocks.filter((s) => s.signal === 'PANTAU').length,
       araWatchCount: stocks.filter((s) => s.araWatch.isCandidate).length,
+      multiBaggerCount: stocks.filter((s) => s.multiBagger.isCandidate).length,
       trapBlockedCount: stocks.filter(
         (s) => s.manipulationRisk === 'TINGGI' || s.manipulationFlags.length > 0
       ).length,
@@ -644,6 +645,17 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     });
   } else {
     lines.push('SETUP SWING: Belum ada emiten lolos seluruh filter disiplin hari ini.');
+  }
+
+  if (report.multiBaggerCandidates.length > 0) {
+    lines.push('');
+    lines.push(`RADAR MULTI-BAGGER (GEJALA AKUMULASI STAGE-2 — ${report.multiBaggerCandidates.length}):`);
+    report.multiBaggerCandidates.slice(0, 6).forEach((item) => {
+      const lotCost = formatRupiah(item.lastClose * 100);
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.stage === 'SIAP_BREAKOUT' ? 'SIAP BREAKOUT' : 'BASE AKUMULASI'} ${item.score}/${item.totalSymptoms}] · Vol Naik/Turun ${item.upDownVolumeRatio15d}x | Pivot ${formatRupiah(item.pivotPrice)} | CL Awal ${formatRupiah(item.cutLoss)} | Trail EMA20 ${formatRupiah(item.ema20)}`
+      );
+    });
   }
 
   if (report.ipoRadar) {
@@ -808,6 +820,31 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
       araPriceEstimate: s.araWatch.araPriceEstimate,
     }));
 
+  const multiBaggerCandidates = scan.stocks
+    .filter((s) => s.multiBagger.isCandidate)
+    .sort((a, b) => {
+      if (a.multiBagger.stage !== b.multiBagger.stage) {
+        return a.multiBagger.stage === 'SIAP_BREAKOUT' ? -1 : 1;
+      }
+      if (b.multiBagger.score !== a.multiBagger.score) {
+        return b.multiBagger.score - a.multiBagger.score;
+      }
+      return b.multiBagger.upDownVolumeRatio15d - a.multiBagger.upDownVolumeRatio15d;
+    })
+    .map((s) => ({
+      symbol: s.symbol,
+      lastClose: s.lastClose,
+      changePct: s.changePct,
+      stage: s.multiBagger.stage,
+      score: s.multiBagger.score,
+      totalSymptoms: s.multiBagger.totalSymptoms,
+      upDownVolumeRatio15d: s.multiBagger.upDownVolumeRatio15d,
+      pivotPrice: s.multiBagger.pivotPrice,
+      ema20: Math.round(s.indicators.ema20),
+      cutLoss: s.tradePlan.cutLoss,
+      headline: s.multiBagger.headline,
+    }));
+
   const exitAlerts = scan.stocks
     .filter(
       (s) =>
@@ -845,6 +882,7 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
     buySetups,
     bsjpCandidates,
     araWatchCandidates,
+    multiBaggerCandidates,
     exitAlerts,
     ipoRadar: ipoDiscovery
       ? {

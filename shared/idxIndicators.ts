@@ -12,6 +12,8 @@ import type {
   InvisiblePattern,
   MacroRadarSummary,
   ManipulationRisk,
+  MultiBaggerAnalysis,
+  MultiBaggerStage,
   SignalStatus,
   StockAnalysis,
   TechnicalSnapshot,
@@ -479,7 +481,7 @@ export function analyzeStock(
   const stealthDistribution = priceUp5d > 2.5 && cmf20 < -0.06 && obvTrend === 'Distribusi';
 
   const pennyOrFcaRisk = last.close <= 50;
-  const thinLiquidity = avgValue20Idr < 5_000_000_000 || pennyOrFcaRisk;
+  const thinLiquidity = avgValue20Idr < 1_500_000_000 || pennyOrFcaRisk;
   const overextendedFomo = distanceToEma20Pct > 12 || rsi14 > 78 || mfi14 > 85;
   const stealthAccumulation =
     cmf20 >= 0.1 &&
@@ -529,8 +531,8 @@ export function analyzeStock(
 
   if (pennyOrFcaRisk) {
     manipulationFlags.push(`Saham Rp <= 50 (Risiko Papan FCA): Diblokir otomatis karena rawan terkunci ARB.`);
-  } else if (avgValue20Idr < 5_000_000_000) {
-    manipulationFlags.push(`Likuiditas Tipis: Rata-rata transaksi Rp ${(avgValue20Idr / 1e9).toFixed(2)} M/hari (< Rp 5 M) rawan slippage & manipulasi.`);
+  } else if (avgValue20Idr < 1_500_000_000) {
+    manipulationFlags.push(`Likuiditas Tipis: Rata-rata transaksi Rp ${(avgValue20Idr / 1e9).toFixed(2)} M/hari (< Rp 1.5 M) rawan slippage & manipulasi.`);
   }
 
   if (bullishDivergence) {
@@ -764,9 +766,133 @@ export function analyzeStock(
     });
   }
 
+  // --- Stage-2 Multi-Bagger & Silent Institutional Accumulation Detector ---
+  const high6m = Math.max(...raw.map((c) => c.high));
+  const low6m = Math.min(...raw.map((c) => c.low));
+  const distanceFrom6mHighPct = high6m > 0 ? ((last.close - high6m) / high6m) * 100 : 0;
+  const recoveryFrom6mLowPct = low6m > 0 ? ((last.close - low6m) / low6m) * 100 : 0;
+
+  const baseWindow60 = raw.slice(Math.max(0, raw.length - 60), Math.max(1, raw.length - 1));
+  const pivot60Raw = baseWindow60.length > 0 ? Math.max(...baseWindow60.map((c) => c.high)) : resistance20;
+  const pivotPrice = roundToBeiTick(pivot60Raw, 'ceil');
+  const distToPivotPct = pivotPrice > 0 ? ((last.close - pivotPrice) / pivotPrice) * 100 : 0;
+
+  // Pocket Pivot / Up-Volume vs Down-Volume Institutional Footprint (last 15 sessions)
+  let upVolSum = 0;
+  let upDays = 0;
+  let downVolSum = 0;
+  let downDays = 0;
+  const volStart = Math.max(1, raw.length - 15);
+  for (let i = volStart; i < raw.length; i++) {
+    if (raw[i].close >= raw[i - 1].close) {
+      upVolSum += raw[i].volume;
+      upDays++;
+    } else {
+      downVolSum += raw[i].volume;
+      downDays++;
+    }
+  }
+  const avgUpVol = upDays > 0 ? upVolSum / upDays : 0;
+  const avgDownVol = downDays > 0 ? downVolSum / downDays : 0;
+  const upDownVolumeRatio15d =
+    avgDownVol > 0 ? Number((avgUpVol / avgDownVol).toFixed(2)) : avgUpVol > 0 ? 2.0 : 1.0;
+
+  // Check if OBV is leading / at 40-day high (smart money accumulating before/during breakout)
+  const obvWindow40 = obvSeries.slice(Math.max(0, obvSeries.length - 40));
+  const maxObv40 = obvWindow40.length > 0 ? Math.max(...obvWindow40) : obvSeries[lastIdx];
+  const obvBreakout = obvSeries[lastIdx] >= maxObv40 * 0.985 && obvTrend === 'Akumulasi';
+
+  // Symptom checks (6 institutional Stage-2 criteria)
+  const mbStage2Ok =
+    last.close >= ema20 &&
+    ema20 >= ema50 &&
+    distanceFrom6mHighPct >= -16 &&
+    recoveryFrom6mLowPct >= 15;
+  const mbAccumulationOk =
+    (cmf20 >= 0.08 && (obvTrend === 'Akumulasi' || upDownVolumeRatio15d >= 1.25)) ||
+    (obvBreakout && upDownVolumeRatio15d >= 1.35);
+  const mbDryUpOk = vcpRatio <= 0.88 || (volumeRatio >= 1.45 && closeLocationValue >= 0.7);
+  const mbRsLeaderOk =
+    relativeStrengthVsIhsg20d !== null ? relativeStrengthVsIhsg20d >= 4.0 : recoveryFrom6mLowPct >= 25;
+  const mbPivotOk = distToPivotPct >= -9.0 && closeLocationValue >= 0.55;
+  const mbSafeLiquidityOk =
+    !thinLiquidity && !pennyOrFcaRisk && manipulationRisk !== 'TINGGI' && exitUrgency === 'AMAN';
+
+  const mbSymptoms: ConfluenceCheck[] = [
+    {
+      label: '1. Struktur Stage-2 (Di Atas EMA 20/50 & Dekat Puncak 6B)',
+      passed: mbStage2Ok,
+      detail: `Jarak ke 6M High ${distanceFrom6mHighPct.toFixed(1)}% · Pulih +${recoveryFrom6mLowPct.toFixed(1)}% dari 6M Low (minim nyangkut di atas).`,
+    },
+    {
+      label: '2. Akumulasi Paus (CMF Kuat + Volume Hari Hijau Dominan)',
+      passed: mbAccumulationOk,
+      detail: `CMF ${cmf20 >= 0 ? '+' : ''}${cmf20.toFixed(2)} · Rasio Vol Naik/Turun 15H: ${upDownVolumeRatio15d.toFixed(2)}x · OBV: ${obvTrend}${obvBreakout ? ' (OBV Breakout)' : ''}.`,
+    },
+    {
+      label: '3. Kontraksi Suplai (VCP Dry-Up) atau Ekspansi Volume',
+      passed: mbDryUpOk,
+      detail: `VCP Ratio ${vcpRatio.toFixed(2)} · Vol Hari Ini ${volumeRatio.toFixed(2)}x · CLV ${Math.round(closeLocationValue * 100)}%.`,
+    },
+    {
+      label: '4. Pemimpin Pasar (Relative Strength Ungguli IHSG >= +4%)',
+      passed: mbRsLeaderOk,
+      detail:
+        relativeStrengthVsIhsg20d !== null
+          ? `Alpha 20H vs IHSG: ${relativeStrengthVsIhsg20d >= 0 ? '+' : ''}${relativeStrengthVsIhsg20d.toFixed(1)}%.`
+          : `Pemulihan tren 6 bulan +${recoveryFrom6mLowPct.toFixed(1)}%.`,
+    },
+    {
+      label: '5. Zona Pivot Breakout 60 Hari (Siap Markup)',
+      passed: mbPivotOk,
+      detail: `Pivot 60H di Rp ${pivotPrice.toLocaleString('id-ID')} (jarak ${distToPivotPct >= 0 ? '+' : ''}${distToPivotPct.toFixed(1)}%).`,
+    },
+    {
+      label: '6. Likuiditas & Anti-Jebakan (Bebas Gorengan Tipis / Bull Trap)',
+      passed: mbSafeLiquidityOk,
+      detail: mbSafeLiquidityOk
+        ? `Likuiditas Rp ${(avgValue20Idr / 1e9).toFixed(1)} M/hari · Bebas jebakan & breakdown.`
+        : manipulationFlags[0] || 'Belum memenuhi syarat likuiditas aman / bebas sinyal keluar.',
+    },
+  ];
+
+  const mbScore = mbSymptoms.filter((s) => s.passed).length;
+  let mbStage: MultiBaggerStage = 'TIDAK';
+  let mbHeadline = 'Belum menunjukkan gejala akumulasi Stage-2 multi-bagger.';
+  let mbTrailingStrategy =
+    'Tunggu pembentukan base akumulasi yang rapi di atas EMA 20/50 sebelum masuk.';
+
+  if (mbSafeLiquidityOk && mbScore >= 5 && mbStage2Ok && mbAccumulationOk) {
+    mbStage = 'SIAP_BREAKOUT';
+    mbHeadline =
+      distToPivotPct >= -1.5
+        ? `Gejala Markup Stage-2 Aktif (${mbScore}/6) — Tembus/Uji Pivot Rp ${pivotPrice.toLocaleString('id-ID')} + Akumulasi Paus`
+        : `Siap Breakout Stage-2 (${mbScore}/6) — Akumulasi Kuat Menuju Pivot Rp ${pivotPrice.toLocaleString('id-ID')}`;
+    mbTrailingStrategy = `Jangan jual habis di +5%: pasang Cut Loss awal ketat Rp ${roundToBeiTick(Math.min(support10, ema20 - atr14 * 1.1), 'floor').toLocaleString('id-ID')}. Jika naik +15–20%, amankan 30% modal lalu kawal 70% sisa posisi pakai Trailing Stop EMA 20 (Rp ${Math.round(ema20).toLocaleString('id-ID')}) / EMA 50 agar tetap ikut tren besar jika lanjut ratusan persen.`;
+  } else if (mbSafeLiquidityOk && mbScore >= 4 && mbAccumulationOk) {
+    mbStage = 'BASE_AKUMULASI';
+    mbHeadline = `Fase Base Akumulasi Tersembunyi (${mbScore}/6) — Suplai Mengering & Arus Dana Masuk`;
+    mbTrailingStrategy = `Masukkan ke pantauan pra-ledakan. Cicil bertahap dekat EMA 20 atau tunggu konfirmasi tembus pivot Rp ${pivotPrice.toLocaleString('id-ID')} dengan volume >= 1.5x.`;
+  }
+
+  const multiBagger: MultiBaggerAnalysis = {
+    isCandidate: mbStage !== 'TIDAK',
+    stage: mbStage,
+    score: mbScore,
+    totalSymptoms: mbSymptoms.length,
+    upDownVolumeRatio15d,
+    distanceFrom6mHighPct: Number(distanceFrom6mHighPct.toFixed(1)),
+    recoveryFrom6mLowPct: Number(recoveryFrom6mLowPct.toFixed(1)),
+    pivotPrice,
+    obvBreakout,
+    headline: mbHeadline,
+    trailingStrategy: mbTrailingStrategy,
+    symptoms: mbSymptoms,
+  };
+
   // --- BSJP (Beli Sore Jual Pagi) Pattern + Real 6-Month Historical Backtest ---
   const bsjpBacktest = runBsjpHistoricalBacktest(raw);
-  const bsjpLiquidityOk = last.close > 50 && avgValue20Idr >= 8_000_000_000;
+  const bsjpLiquidityOk = last.close > 50 && avgValue20Idr >= 3_000_000_000;
   const bsjpGainZoneOk = changePct >= 1.5 && changePct <= 11.5;
   const bsjpStrongCloseOk = closeLocationValue >= 0.76 && last.close >= last.open;
   const bsjpVolumeOk = volumeRatio >= 1.25;
@@ -777,7 +903,7 @@ export function analyzeStock(
 
   const bsjpChecks: ConfluenceCheck[] = [
     {
-      label: 'Likuid & Non-FCA (Harga > Rp 50, Avg >= Rp 8 M/hari)',
+      label: 'Likuid & Non-FCA (Harga > Rp 50, Avg >= Rp 3 M/hari)',
       passed: bsjpLiquidityOk,
       detail: `Harga Rp ${last.close.toLocaleString('id-ID')} · Avg transaksi Rp ${(avgValue20Idr / 1e9).toFixed(1)} M/hari`,
     },
@@ -1047,6 +1173,7 @@ export function analyzeStock(
     manipulationFlags,
     invisiblePatterns,
     araWatch,
+    multiBagger,
     bsjp,
     macroAlignment: computeStockMacroAlignment(symbol, sector, options?.macroRadar ?? null),
     indicators,

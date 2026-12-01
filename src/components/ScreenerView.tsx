@@ -15,7 +15,7 @@ import {
 import { MacroRadarStrip } from './MacroRadarStrip.tsx';
 import { StockDetailPanel } from './StockDetailPanel.tsx';
 
-type FilterTab = 'ALL' | SignalStatus | 'ARA_WATCH';
+type FilterTab = 'ALL' | SignalStatus | 'MULTI_BAGGER' | 'ARA_WATCH';
 type SortKey = 'signal' | 'changePct' | 'confluence' | 'cmf20' | 'riskReward' | 'volumeRatio';
 
 interface ScreenerViewProps {
@@ -46,6 +46,7 @@ export function ScreenerView({
   onRetry,
 }: ScreenerViewProps) {
   const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
+  const [affordableOnly, setAffordableOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [sortKey, setSortKey] = useState<SortKey>('signal');
@@ -64,9 +65,12 @@ export function ScreenerView({
     const list = scanData.stocks.filter((s) => {
       if (filterTab === 'ARA_WATCH') {
         if (!s.araWatch.isCandidate) return false;
+      } else if (filterTab === 'MULTI_BAGGER') {
+        if (!s.multiBagger.isCandidate) return false;
       } else if (filterTab !== 'ALL' && s.signal !== filterTab) {
         return false;
       }
+      if (affordableOnly && s.lastClose > 1500) return false;
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) return false;
       if (q && !s.symbol.toLowerCase().includes(q) && !s.name.toLowerCase().includes(q)) {
         return false;
@@ -106,7 +110,7 @@ export function ScreenerView({
       }
       return sortDesc ? -diff : diff;
     });
-  }, [scanData, filterTab, searchQuery, sectorFilter, sortKey, sortDesc]);
+  }, [scanData, filterTab, affordableOnly, searchQuery, sectorFilter, sortKey, sortDesc]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -209,7 +213,7 @@ export function ScreenerView({
             {summary?.setupBeliCount ?? 0} emiten
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Radar ARA / Breakout: {summary?.araWatchCount ?? 0} kandidat
+            Multi-Bagger Stage-2: {summary?.multiBaggerCount ?? 0} · Radar ARA: {summary?.araWatchCount ?? 0}
           </div>
         </div>
 
@@ -258,8 +262,9 @@ export function ScreenerView({
           Proteksi Uang Riil &amp; Anti-Jebakan:
         </span>{' '}
         Setiap emiten melewati 7 filter (Tren EMA, CMF/OBV Arus Uang, MACD, RSI/MFI, R:R &ge; 1:1.8,
-        Likuiditas &ge; Rp 5 M/hari, dan Blokir Bull Trap/Bearish Divergence). Tidak ada jaminan
-        saham pasti naik atau ARA berulang — gunakan Radar ARA hanya dengan disiplin Cut Loss ketat.
+        Likuiditas &ge; Rp 1,5 M/hari &amp; Non-FCA, serta Blokir Bull Trap/Bearish Divergence). Tidak
+        ada jaminan saham pasti naik atau ARA berulang — gunakan Radar ARA &amp; Multi-Bagger hanya
+        dengan disiplin Cut Loss ketat.
         {scanData?.stale && (
           <span className="ml-2 font-medium text-amber-700 dark:text-amber-400">
             ({scanData.providerNotes})
@@ -276,6 +281,7 @@ export function ScreenerView({
               [
                 { id: 'ALL', label: `Semua (${scanData?.stocks.length ?? 0})` },
                 { id: 'SETUP_BELI', label: `Setup Beli (${summary?.setupBeliCount ?? 0})` },
+                { id: 'MULTI_BAGGER', label: `Multi-Bagger (${summary?.multiBaggerCount ?? 0})` },
                 { id: 'ARA_WATCH', label: `Radar ARA (${summary?.araWatchCount ?? 0})` },
                 { id: 'ALERT_KELUAR', label: `Alert Keluar (${summary?.alertKeluarCount ?? 0})` },
                 { id: 'PANTAU', label: `Pantau (${summary?.pantauCount ?? 0})` },
@@ -296,8 +302,20 @@ export function ScreenerView({
             ))}
           </div>
 
-          {/* Search, Sector & Custom IDX Ticker Lookup */}
+          {/* Search, Budget Filter, Sector & Custom IDX Ticker Lookup */}
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setAffordableOnly((prev) => !prev)}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                affordableOnly
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 1.500)' : 'Modal < 2 Jt (≤ Rp 1.500)'}
+            </button>
+
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
@@ -444,8 +462,13 @@ export function ScreenerView({
                           {stock.sector}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatRp(stock.lastClose)}
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {formatRp(stock.lastClose)}
+                        </div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                          {formatRp(stock.lastClose * 100)}/lot
+                        </div>
                       </td>
                       <td
                         className={`px-3 py-2.5 text-right font-mono font-medium tabular-nums ${
@@ -459,18 +482,28 @@ export function ScreenerView({
                       <td className="px-3 py-2.5">
                         <div className={`font-semibold ${getSignalTextClass(stock.signal)}`}>
                           {getSignalLabel(stock.signal)}
-                          {stock.araWatch.isCandidate && (
+                          {stock.multiBagger.isCandidate && (
+                            <span className="ml-2 font-normal text-emerald-700 dark:text-emerald-400">
+                              ·{' '}
+                              {stock.multiBagger.stage === 'SIAP_BREAKOUT'
+                                ? `Stage-2 (${stock.multiBagger.score}/6)`
+                                : `Base Akum (${stock.multiBagger.score}/6)`}
+                            </span>
+                          )}
+                          {!stock.multiBagger.isCandidate && stock.araWatch.isCandidate && (
                             <span className="ml-2 font-normal text-amber-700 dark:text-amber-400">
                               · {getAraStageLabel(stock.araWatch.stage)}
                             </span>
                           )}
-                          {!stock.araWatch.isCandidate && stock.exitUrgency !== 'AMAN' && (
-                            <span
-                              className={`ml-2 font-normal ${getUrgencyTextClass(stock.exitUrgency)}`}
-                            >
-                              · {stock.exitUrgency}
-                            </span>
-                          )}
+                          {!stock.multiBagger.isCandidate &&
+                            !stock.araWatch.isCandidate &&
+                            stock.exitUrgency !== 'AMAN' && (
+                              <span
+                                className={`ml-2 font-normal ${getUrgencyTextClass(stock.exitUrgency)}`}
+                              >
+                                · {stock.exitUrgency}
+                              </span>
+                            )}
                         </div>
                         <div className="max-w-[230px] truncate text-[11px] text-slate-500 dark:text-slate-400">
                           {stock.setupLabel}

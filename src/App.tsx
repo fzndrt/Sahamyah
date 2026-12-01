@@ -203,6 +203,7 @@ export default function App() {
               alertKeluarCount: stock.signal === 'ALERT_KELUAR' ? 1 : 0,
               pantauCount: stock.signal === 'PANTAU' ? 1 : 0,
               araWatchCount: stock.araWatch.isCandidate ? 1 : 0,
+              multiBaggerCount: stock.multiBagger.isCandidate ? 1 : 0,
               trapBlockedCount: stock.manipulationFlags.length > 0 ? 1 : 0,
               bsjpPriorityCount: stock.bsjp.grade === 'PRIORITAS' ? 1 : 0,
               bsjpCandidateCount: stock.bsjp.qualified ? 1 : 0,
@@ -222,6 +223,7 @@ export default function App() {
             alertKeluarCount: nextStocks.filter((s) => s.signal === 'ALERT_KELUAR').length,
             pantauCount: nextStocks.filter((s) => s.signal === 'PANTAU').length,
             araWatchCount: nextStocks.filter((s) => s.araWatch.isCandidate).length,
+            multiBaggerCount: nextStocks.filter((s) => s.multiBagger.isCandidate).length,
             trapBlockedCount: nextStocks.filter(
               (s) => s.manipulationRisk === 'TINGGI' || s.manipulationFlags.length > 0
             ).length,

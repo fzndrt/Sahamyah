@@ -19,13 +19,13 @@ export function PortfolioRiskView({
   onRemovePosition,
   prefillStock,
 }: PortfolioRiskViewProps) {
-  // Position Sizing Calculator State
-  const [capital, setCapital] = useState(50_000_000);
-  const [riskPct, setRiskPct] = useState(1.5);
-  const [calcSymbol, setCalcSymbol] = useState(prefillStock?.symbol ?? 'BBCA');
-  const [calcEntry, setCalcEntry] = useState(prefillStock?.lastClose ?? 9500);
-  const [calcCutLoss, setCalcCutLoss] = useState(prefillStock?.tradePlan.cutLoss ?? 9100);
-  const [calcTarget, setCalcTarget] = useState(prefillStock?.tradePlan.tp1 ?? 10300);
+  // Position Sizing Calculator State (ramah modal ritel mulai Rp 2 juta)
+  const [capital, setCapital] = useState(2_000_000);
+  const [riskPct, setRiskPct] = useState(2.0);
+  const [calcSymbol, setCalcSymbol] = useState(prefillStock?.symbol ?? 'ACES');
+  const [calcEntry, setCalcEntry] = useState(prefillStock?.lastClose ?? 364);
+  const [calcCutLoss, setCalcCutLoss] = useState(prefillStock?.tradePlan.cutLoss ?? 346);
+  const [calcTarget, setCalcTarget] = useState(prefillStock?.tradePlan.tp1 ?? 404);
   const [formError, setFormError] = useState<string | null>(null);
 
   const stockMap = useMemo(() => new Map(stocks.map((s) => [s.symbol, s])), [stocks]);
