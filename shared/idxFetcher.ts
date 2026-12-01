@@ -1,8 +1,18 @@
 import crypto from 'node:crypto';
 import { analyzeIndex, analyzeStock, type RawOhlcv } from './idxIndicators.ts';
+import { analyzeHistoricalIpo } from './idxIpo.ts';
+import { discoverAndAnalyzeIpos } from './idxIpoRadar.ts';
+import {
+  buildMacroRadarSummary,
+  evaluateMacroDriver,
+  MACRO_DRIVER_CONFIGS,
+} from './idxMacro.ts';
 import type {
   CronScanReport,
   IndexSummary,
+  IpoHistoricalReport,
+  MacroDriverItem,
+  MacroRadarSummary,
   MarketScanResponse,
   StockAnalysis,
 } from './idxTypes.ts';
@@ -20,18 +30,18 @@ interface OhlcvFetchResult {
   isStale: boolean;
 }
 
-const CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes active TTL
+const CACHE_TTL_MS = 3 * 60 * 1000;
 const scanCache = new Map<string, CacheEntry<MarketScanResponse>>();
 const stockCache = new Map<string, CacheEntry<StockAnalysis>>();
+let macroCache: CacheEntry<MacroRadarSummary> | null = null;
+let lkgMacroCache: MacroRadarSummary | null = null;
 
-// Last-Known-Good (LKG) safety caches — survive upstream outages without crashing
 const lkgOhlcvCache = new Map<string, { candles: RawOhlcv[]; savedAt: string }>();
 const lkgScanCache = new Map<string, MarketScanResponse>();
 
-const YAHOO_ALLOWED_TICKER_RE = /^(\^JKSE|[A-Z0-9]{4}\.JK)$/;
+const YAHOO_ALLOWED_TICKER_RE = /^(\^JKSE|\^GSPC|\^TNX|IDR=X|GC=F|CL=F|[A-Z0-9]{4}\.JK)$/;
 
 function formatIsoDateFromUnix(sec: number): string {
-  // IDX timezone is WIB (UTC+7)
   const d = new Date((sec + 7 * 3600) * 1000);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -42,8 +52,9 @@ function formatIsoDateFromUnix(sec: number): string {
 async function fetchYahooChartFromHost(
   host: 'query1.finance.yahoo.com' | 'query2.finance.yahoo.com',
   yahooTicker: string,
-  range: '6mo' | '3mo',
-  timeoutMs = 7000
+  range: '1y' | '6mo' | '3mo',
+  timeoutMs = 7000,
+  minCandles = 2
 ): Promise<RawOhlcv[]> {
   const url = `https://${host}/v8/finance/chart/${encodeURIComponent(
     yahooTicker
@@ -139,7 +150,7 @@ async function fetchYahooChartFromHost(
       }
     }
 
-    if (candles.length < 2) {
+    if (candles.length < minCandles) {
       throw new Error('Jumlah candle historis tidak mencukupi');
     }
 
@@ -149,13 +160,6 @@ async function fetchYahooChartFromHost(
   }
 }
 
-/**
- * Multi-tier resilient market data fetcher:
- * Tier 1: Yahoo Finance Primary (query1, 6mo)
- * Tier 2: Yahoo Finance Failover Cluster (query2, 6mo)
- * Tier 3: Yahoo Finance Lightweight Range Failover (query2, 3mo)
- * Tier 4: Last-Known-Good (LKG) Stale Cache agar aplikasi tidak pernah crash saat URL bermasalah
- */
 export async function fetchResilientOhlcv(yahooTicker: string): Promise<OhlcvFetchResult> {
   if (!YAHOO_ALLOWED_TICKER_RE.test(yahooTicker)) {
     throw new Error('Format kode saham IDX tidak valid');
@@ -216,7 +220,6 @@ export async function fetchResilientOhlcv(yahooTicker: string): Promise<OhlcvFet
     }
   }
 
-  // Tier 4: Fallback to Last-Known-Good cache instead of crashing
   const lkg = lkgOhlcvCache.get(yahooTicker);
   if (lkg && lkg.candles.length >= 2) {
     return {
@@ -230,6 +233,79 @@ export async function fetchResilientOhlcv(yahooTicker: string): Promise<OhlcvFet
   throw lastErr instanceof Error
     ? lastErr
     : new Error(`Seluruh jalur data untuk ${yahooTicker} gagal dihubungi`);
+}
+
+export async function fetchIpoAnalysis(
+  rawSymbol: string,
+  opts?: { ipoPrice?: number; ipoShares?: number; forceRefresh?: boolean }
+): Promise<IpoHistoricalReport> {
+  const clean = normalizeIdxSymbol(rawSymbol);
+  if (!clean) {
+    throw new Error('Kode saham IDX tidak valid. Gunakan 4 huruf (contoh: RLCO, EMMI).');
+  }
+  const yahooTicker = `${clean}.JK`;
+  if (!YAHOO_ALLOWED_TICKER_RE.test(yahooTicker)) {
+    throw new Error('Format kode saham IDX tidak valid');
+  }
+
+  const attempts: Array<{
+    label: string;
+    host: 'query1.finance.yahoo.com' | 'query2.finance.yahoo.com';
+    range: '1y' | '6mo';
+    timeoutMs: number;
+  }> = [
+    { label: 'Yahoo Finance Q1 (1Y)', host: 'query1.finance.yahoo.com', range: '1y', timeoutMs: 7000 },
+    { label: 'Yahoo Finance Q2 (1Y Failover)', host: 'query2.finance.yahoo.com', range: '1y', timeoutMs: 7500 },
+    { label: 'Yahoo Finance Q2 (6M Failover)', host: 'query2.finance.yahoo.com', range: '6mo', timeoutMs: 7500 },
+  ];
+
+  let candles: RawOhlcv[] | null = null;
+  let provider = 'Yahoo Finance Q1 (1Y)';
+  let isStale = false;
+  let lastErr: unknown = null;
+
+  for (const step of attempts) {
+    try {
+      candles = await fetchYahooChartFromHost(
+        step.host,
+        yahooTicker,
+        step.range,
+        step.timeoutMs,
+        1
+      );
+      provider = step.label;
+      lkgOhlcvCache.set(`IPO:${yahooTicker}`, {
+        candles,
+        savedAt: new Date().toISOString(),
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!candles) {
+    const lkg = lkgOhlcvCache.get(`IPO:${yahooTicker}`);
+    if (lkg && lkg.candles.length >= 1) {
+      candles = lkg.candles;
+      provider = `Cache Terakhir (${lkg.savedAt.slice(0, 10)})`;
+      isStale = true;
+    } else {
+      throw lastErr instanceof Error
+        ? lastErr
+        : new Error(`Data saham IPO ${clean} belum tersedia di bursa atau gagal diambil`);
+    }
+  }
+
+  const meta = IDX_SYMBOL_MAP.get(clean);
+  return analyzeHistoricalIpo(clean, candles, {
+    ipoPrice: opts?.ipoPrice,
+    ipoShares: opts?.ipoShares,
+    name: meta?.name,
+    sector: meta?.sector,
+    dataProvider: provider,
+    isStale,
+  });
 }
 
 async function runInBatches<T, R>(
@@ -246,14 +322,44 @@ async function runInBatches<T, R>(
   return results;
 }
 
+export async function fetchMacroRadar(forceRefresh = false): Promise<MacroRadarSummary | null> {
+  if (!forceRefresh && macroCache && macroCache.expiresAt > Date.now()) {
+    return macroCache.data;
+  }
+
+  const settled = await Promise.allSettled(
+    MACRO_DRIVER_CONFIGS.map(async (cfg) => {
+      const res = await fetchResilientOhlcv(cfg.yahooTicker);
+      return evaluateMacroDriver(cfg, res.candles);
+    })
+  );
+
+  const drivers: MacroDriverItem[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value) {
+      drivers.push(r.value);
+    }
+  }
+
+  const summary = buildMacroRadarSummary(drivers);
+  if (summary) {
+    macroCache = { data: summary, expiresAt: Date.now() + CACHE_TTL_MS };
+    lkgMacroCache = summary;
+    return summary;
+  }
+
+  return lkgMacroCache;
+}
+
 export async function fetchSingleStockAnalysis(
   rawSymbol: string,
   forceRefresh = false,
-  ihsgReturn20dPct?: number | null
+  ihsgReturn20dPct?: number | null,
+  macroRadar?: MacroRadarSummary | null
 ): Promise<StockAnalysis> {
   const symbol = normalizeIdxSymbol(rawSymbol);
   if (!symbol) {
-    throw new Error('Kode saham harus 4 huruf/angka IDX (contoh: BBCA, BBRI, ANTM).');
+    throw new Error('Kode saham harus 4 huruf/angka IDX (contoh: BBCA, BBRI, DOID).');
   }
 
   const cached = stockCache.get(symbol);
@@ -269,18 +375,25 @@ export async function fetchSingleStockAnalysis(
   };
 
   let ihsgRet = ihsgReturn20dPct;
-  if (ihsgRet === undefined) {
-    try {
-      const ihsgRes = await fetchResilientOhlcv('^JKSE');
-      ihsgRet = analyzeIndex(ihsgRes.candles, 'IHSG', 'Indeks Harga Saham Gabungan')?.return20dPct ?? null;
-    } catch {
-      ihsgRet = null;
-    }
+  let activeMacro = macroRadar;
+
+  if (ihsgRet === undefined || activeMacro === undefined) {
+    const [ihsgRes, macroRes] = await Promise.all([
+      ihsgRet === undefined
+        ? fetchResilientOhlcv('^JKSE')
+            .then((r) => analyzeIndex(r.candles, 'IHSG', 'Indeks Harga Saham Gabungan')?.return20dPct ?? null)
+            .catch(() => null)
+        : Promise.resolve(ihsgRet),
+      activeMacro === undefined ? fetchMacroRadar(false).catch(() => null) : Promise.resolve(activeMacro),
+    ]);
+    ihsgRet = ihsgRes;
+    activeMacro = macroRes;
   }
 
   const fetched = await fetchResilientOhlcv(meta.yahooTicker);
   const analysis = analyzeStock(meta.symbol, meta.yahooTicker, meta.name, meta.sector, fetched.candles, {
     ihsgReturn20dPct: ihsgRet,
+    macroRadar: activeMacro,
     dataProvider: fetched.provider,
     isStale: fetched.isStale,
   });
@@ -304,7 +417,7 @@ export async function scanIdxMarket(options?: {
             .map((s) => normalizeIdxSymbol(s))
             .filter((s): s is string => s !== null)
         )
-      ).slice(0, 40)
+      ).slice(0, 45)
     : IDX_UNIVERSE.map((s) => s.symbol);
 
   const cacheKey = requestedSymbols.join(',');
@@ -314,24 +427,30 @@ export async function scanIdxMarket(options?: {
   }
 
   let ihsg: IndexSummary | null = null;
+  let macroRadar: MacroRadarSummary | null = null;
   let failoverUsed = false;
   let anyStale = false;
 
-  // Fetch IHSG first so Relative Strength vs IHSG is calculated accurately for all stocks
-  try {
-    const ihsgFetched = await fetchResilientOhlcv('^JKSE');
-    if (ihsgFetched.failoverUsed) failoverUsed = true;
-    if (ihsgFetched.isStale) anyStale = true;
-    ihsg = analyzeIndex(ihsgFetched.candles, 'IHSG', 'Indeks Harga Saham Gabungan');
-  } catch {
-    ihsg = null;
-  }
+  // Fetch IHSG and 5 global macro drivers in parallel first
+  const [ihsgOutcome, macroOutcome] = await Promise.all([
+    fetchResilientOhlcv('^JKSE').catch(() => null),
+    fetchMacroRadar(options?.forceRefresh).catch(() => null),
+  ]);
 
-  const settled = await runInBatches(requestedSymbols, 6, async (symbol) => {
+  if (ihsgOutcome) {
+    if (ihsgOutcome.failoverUsed) failoverUsed = true;
+    if (ihsgOutcome.isStale) anyStale = true;
+    ihsg = analyzeIndex(ihsgOutcome.candles, 'IHSG', 'Indeks Harga Saham Gabungan');
+  }
+  macroRadar = macroOutcome;
+
+  // Batch size 8 keeps full 39-stock scan crisp (~2-3s) even on Vercel serverless
+  const settled = await runInBatches(requestedSymbols, 8, async (symbol) => {
     return await fetchSingleStockAnalysis(
       symbol,
       options?.forceRefresh,
-      ihsg?.return20dPct ?? null
+      ihsg?.return20dPct ?? null,
+      macroRadar
     );
   });
 
@@ -348,7 +467,6 @@ export async function scanIdxMarket(options?: {
     }
   });
 
-  // If ALL upstream calls failed completely, serve Last-Known-Good full scan instead of crashing
   if (stocks.length === 0) {
     const lkgScan = lkgScanCache.get(cacheKey);
     if (lkgScan) {
@@ -406,6 +524,7 @@ export async function scanIdxMarket(options?: {
     failoverUsed,
     providerNotes,
     ihsg,
+    macroRadar,
     stocks,
     failedSymbols,
     summary: {
@@ -417,6 +536,8 @@ export async function scanIdxMarket(options?: {
       trapBlockedCount: stocks.filter(
         (s) => s.manipulationRisk === 'TINGGI' || s.manipulationFlags.length > 0
       ).length,
+      bsjpPriorityCount: stocks.filter((s) => s.bsjp.grade === 'PRIORITAS').length,
+      bsjpCandidateCount: stocks.filter((s) => s.bsjp.qualified).length,
     },
   };
 
@@ -470,7 +591,7 @@ function formatRupiah(value: number): string {
 
 export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>): string {
   const lines: string[] = [];
-  lines.push(`PILAR IDX — Laporan Swing, Anti-Jebakan & Exit Alert`);
+  lines.push(`PILAR IDX — Laporan Swing, BSJP & Exit Alert`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
@@ -481,11 +602,30 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
       `IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%) · Tren ${report.ihsg.regime}`
     );
   }
+  if (report.macroRadar) {
+    lines.push(
+      `Radar Penggerak Asing/Makro: ${report.macroRadar.foreignFlowEnvironment}${
+        report.macroRadar.favoredSectors.length > 0
+          ? ` | Sektor Didukung: ${report.macroRadar.favoredSectors.join(', ')}`
+          : ''
+      }`
+    );
+  }
+
+  if (report.bsjpCandidates.length > 0) {
+    lines.push('');
+    lines.push(`KANDIDAT BSJP (Beli 15:35-15:50 / Jual Pagi 09:00-09:45 WIB):`);
+    report.bsjpCandidates.slice(0, 5).forEach((item) => {
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.grade}] · WinRate 6B ${item.winRateNextDayPct.toFixed(0)}% (${item.sampleCount}x) | TP Pagi ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
+      );
+    });
+  }
 
   lines.push('');
   if (report.exitAlerts.length > 0) {
     lines.push(`PERINGATAN KELUAR / JEBAKAN (${report.exitAlerts.length}):`);
-    report.exitAlerts.slice(0, 6).forEach((item) => {
+    report.exitAlerts.slice(0, 5).forEach((item) => {
       lines.push(
         `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct.toFixed(2)}%) [${item.exitUrgency}]: ${item.reasons[0] || 'Breakdown teknikal'}`
       );
@@ -497,28 +637,43 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   lines.push('');
   if (report.buySetups.length > 0) {
     lines.push(`SETUP SWING LOLOS ANTI-JEBAKAN (${report.buySetups.length}):`);
-    report.buySetups.slice(0, 6).forEach((item) => {
+    report.buySetups.slice(0, 5).forEach((item) => {
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}) · CMF ${item.cmf20 >= 0 ? '+' : ''}${item.cmf20.toFixed(2)} | Entry ${formatRupiah(item.entryMin)}-${formatRupiah(item.entryMax)} | CL ${formatRupiah(item.cutLoss)} | TP1 ${formatRupiah(item.tp1)} (R:R 1:${item.riskRewardRatio})`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)}) · Entry ${formatRupiah(item.entryMin)}-${formatRupiah(item.entryMax)} | CL ${formatRupiah(item.cutLoss)} | TP1 ${formatRupiah(item.tp1)} (R:R 1:${item.riskRewardRatio})`
       );
     });
   } else {
     lines.push('SETUP SWING: Belum ada emiten lolos seluruh filter disiplin hari ini.');
   }
 
-  if (report.araWatchCandidates.length > 0) {
+  if (report.ipoRadar) {
     lines.push('');
-    lines.push(`RADAR MOMENTUM KUAT / ARA WATCH (${report.araWatchCandidates.length}):`);
-    report.araWatchCandidates.slice(0, 4).forEach((item) => {
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.stage}] — Est. ARA ${formatRupiah(item.araPriceEstimate)}`
-      );
-    });
+    lines.push('RADAR IPO OTOMATIS (TANPA INPUT MANUAL):');
+    if (report.ipoRadar.activeNewListings.length > 0) {
+      report.ipoRadar.activeNewListings.slice(0, 4).forEach((item) => {
+        lines.push(
+          `- [BARU IPO H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}) -> ${item.autoVerdictLabel}`
+        );
+        lines.push(`  Keputusan: ${item.autoDecisionSummary}`);
+      });
+    } else {
+      lines.push('- Baru Melantai (H+1..H+15): Belum ada emiten baru melantai hari ini.');
+    }
+
+    if (report.ipoRadar.upcomingIpos.length > 0) {
+      report.ipoRadar.upcomingIpos.slice(0, 4).forEach((item) => {
+        lines.push(
+          `- [AKAN IPO] ${item.symbol} (${item.priceRangeText}${
+            item.ipoValueBillionIdr ? `, Emisi Rp ${item.ipoValueBillionIdr.toFixed(1)}M` : ''
+          }) -> ${item.autoVerdictLabel}`
+        );
+      });
+    }
   }
 
   lines.push('');
   lines.push(
-    'Disclaimer: Analisis probabilitas teknikal & arus uang. Tidak ada jaminan pasti naik/ARA; wajib disiplin Cut Loss.'
+    'Disclaimer: Probabilitas berbasis basis data historis & indikator teknikal. Wajib disiplin Cut Loss.'
   );
   return lines.join('\n');
 }
@@ -598,7 +753,10 @@ export async function dispatchServerNotifications(text: string): Promise<{
 }
 
 export async function executeCronScan(forceRefresh = true): Promise<CronScanReport> {
-  const scan = await scanIdxMarket({ forceRefresh });
+  const [scan, ipoDiscovery] = await Promise.all([
+    scanIdxMarket({ forceRefresh }),
+    discoverAndAnalyzeIpos(forceRefresh).catch(() => null),
+  ]);
 
   const buySetups = scan.stocks
     .filter((s) => s.signal === 'SETUP_BELI')
@@ -616,6 +774,27 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
       confluence: `${s.confluencePassed}/${s.confluenceTotal}`,
       cmf20: s.indicators.cmf20,
       manipulationRisk: s.manipulationRisk,
+    }));
+
+  const bsjpCandidates = scan.stocks
+    .filter((s) => s.bsjp.qualified)
+    .sort((a, b) => {
+      if (a.bsjp.grade !== b.bsjp.grade) {
+        return a.bsjp.grade === 'PRIORITAS' ? -1 : 1;
+      }
+      return b.bsjp.backtest.winRateNextDayPct - a.bsjp.backtest.winRateNextDayPct;
+    })
+    .map((s) => ({
+      symbol: s.symbol,
+      lastClose: s.lastClose,
+      changePct: s.changePct,
+      grade: s.bsjp.grade,
+      clvPct: Math.round(s.indicators.closeLocationValue * 100),
+      winRateNextDayPct: s.bsjp.backtest.winRateNextDayPct,
+      avgNextHighPct: s.bsjp.backtest.avgNextHighPct,
+      sampleCount: s.bsjp.backtest.sampleCount,
+      morningTp1: s.bsjp.plan.morningTp1,
+      morningCutLoss: s.bsjp.plan.morningCutLoss,
     }));
 
   const araWatchCandidates = scan.stocks
@@ -655,9 +834,38 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
     stale: scan.stale,
     failoverUsed: scan.failoverUsed,
     ihsg: scan.ihsg,
+    macroRadar: scan.macroRadar
+      ? {
+          foreignFlowEnvironment: scan.macroRadar.foreignFlowEnvironment,
+          headline: scan.macroRadar.headline,
+          favoredSectors: scan.macroRadar.favoredSectors,
+          pressuredSectors: scan.macroRadar.pressuredSectors,
+        }
+      : null,
     buySetups,
+    bsjpCandidates,
     araWatchCandidates,
     exitAlerts,
+    ipoRadar: ipoDiscovery
+      ? {
+          activeNewListings: ipoDiscovery.activeNewListings.map((i) => ({
+            symbol: i.symbol,
+            name: i.name,
+            tradingDay: i.tradingDaysSinceIpo ?? 1,
+            livePrice: i.livePrice ?? 0,
+            autoVerdictLabel: i.autoVerdictLabel,
+            autoDecisionSummary: i.autoDecisionSummary,
+          })),
+          upcomingIpos: ipoDiscovery.upcomingIpos.map((i) => ({
+            symbol: i.symbol,
+            name: i.name,
+            priceRangeText: i.priceRangeText,
+            ipoValueBillionIdr: i.ipoValueBillionIdr,
+            autoVerdictLabel: i.autoVerdictLabel,
+            autoDecisionSummary: i.autoDecisionSummary,
+          })),
+        }
+      : undefined,
   };
 
   const text = buildAlertMessage(baseReport);

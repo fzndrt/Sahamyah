@@ -1,10 +1,11 @@
-name: Pilar IDX Cron Ping (Jam Bursa BEI)
+name: Pilar IDX Cron Ping (Jam Bursa & BSJP 15:40 WIB)
 
 on:
   schedule:
-    # Senin-Jumat setiap 30 menit pada jam bursa BEI:
-    # 02:00 - 09:00 UTC = 09:00 - 16:00 WIB
+    # Senin-Jumat setiap 30 menit jam bursa BEI (09:00 - 16:00 WIB)
     - cron: '*/30 2-9 * * 1-5'
+    # Jadwal khusus jendela BSJP menjelang penutupan sesi 2 (15:40 WIB = 08:40 UTC)
+    - cron: '40 8 * * 1-5'
   workflow_dispatch:
 
 jobs:

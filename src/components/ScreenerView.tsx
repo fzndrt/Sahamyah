@@ -12,6 +12,7 @@ import {
   getSignalTextClass,
   getUrgencyTextClass,
 } from '../lib/formatters.ts';
+import { MacroRadarStrip } from './MacroRadarStrip.tsx';
 import { StockDetailPanel } from './StockDetailPanel.tsx';
 
 type FilterTab = 'ALL' | SignalStatus | 'ARA_WATCH';
@@ -241,6 +242,15 @@ export function ScreenerView({
           </div>
         </div>
       </div>
+
+      {/* Live Macro & Commodity Catalyst Radar */}
+      <MacroRadarStrip
+        macroRadar={scanData?.macroRadar ?? null}
+        onSelectSector={(sec) => {
+          setSectorFilter((prev) => (prev === sec ? 'ALL' : sec));
+          setFilterTab('ALL');
+        }}
+      />
 
       {/* Responsible Anti-Manipulation & Failover Note */}
       <div className="border border-slate-200 bg-white px-5 py-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">

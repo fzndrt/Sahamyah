@@ -1,0 +1,528 @@
+import { ArrowRight, BookmarkPlus, Check, Clock, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import type { MacroRadarSummary, StockAnalysis } from '../../shared/idxTypes.ts';
+import {
+  formatCompactIdr,
+  formatRp,
+  formatSignedPct,
+  getManipulationRiskClass,
+  getManipulationRiskLabel,
+} from '../lib/formatters.ts';
+import { MacroRadarStrip } from './MacroRadarStrip.tsx';
+
+interface BsjpViewProps {
+  stocks: StockAnalysis[];
+  macroRadar: MacroRadarSummary | null;
+  loading: boolean;
+  onInspectStock: (stock: StockAnalysis) => void;
+  onAddToPortfolio: (stock: StockAnalysis) => void;
+}
+
+export function BsjpView({
+  stocks,
+  macroRadar,
+  loading,
+  onInspectStock,
+  onAddToPortfolio,
+}: BsjpViewProps) {
+  const [showMode, setShowMode] = useState<'QUALIFIED' | 'ALL'>('QUALIFIED');
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+
+  const sortedStocks = useMemo(() => {
+    const gradeRank = { PRIORITAS: 3, KANDIDAT: 2, TIDAK_LAYAK: 1 };
+    return [...stocks].sort((a, b) => {
+      const gDiff = gradeRank[b.bsjp.grade] - gradeRank[a.bsjp.grade];
+      if (gDiff !== 0) return gDiff;
+      if (b.bsjp.passedChecks !== a.bsjp.passedChecks) {
+        return b.bsjp.passedChecks - a.bsjp.passedChecks;
+      }
+      return b.bsjp.backtest.winRateNextDayPct - a.bsjp.backtest.winRateNextDayPct;
+    });
+  }, [stocks]);
+
+  const visibleStocks = useMemo(() => {
+    if (showMode === 'QUALIFIED') {
+      return sortedStocks.filter((s) => s.bsjp.qualified);
+    }
+    return sortedStocks;
+  }, [sortedStocks, showMode]);
+
+  const activeStock = useMemo(() => {
+    if (visibleStocks.length === 0) return sortedStocks[0] ?? null;
+    if (selectedSymbol) {
+      const found = visibleStocks.find((s) => s.symbol === selectedSymbol);
+      if (found) return found;
+    }
+    return visibleStocks[0];
+  }, [visibleStocks, sortedStocks, selectedSymbol]);
+
+  const stats = useMemo(() => {
+    const priority = stocks.filter((s) => s.bsjp.grade === 'PRIORITAS');
+    const qualified = stocks.filter((s) => s.bsjp.qualified);
+    const withSamples = (qualified.length > 0 ? qualified : stocks).filter(
+      (s) => s.bsjp.backtest.sampleCount > 0
+    );
+    const avgWinRate =
+      withSamples.length > 0
+        ? withSamples.reduce((sum, s) => sum + s.bsjp.backtest.winRateNextDayPct, 0) /
+          withSamples.length
+        : 0;
+    const avgPeak =
+      withSamples.length > 0
+        ? withSamples.reduce((sum, s) => sum + s.bsjp.backtest.avgNextHighPct, 0) /
+          withSamples.length
+        : 0;
+
+    return {
+      priorityCount: priority.length,
+      qualifiedCount: qualified.length,
+      avgWinRate,
+      avgPeak,
+    };
+  }, [stocks]);
+
+  if (loading && stocks.length === 0) {
+    return (
+      <div className="border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="space-y-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-10 w-full animate-pulse rounded bg-slate-100 dark:bg-slate-800/70"
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* 4-Column BSJP Summary Strip */}
+      <div className="grid grid-cols-1 divide-y divide-slate-200 border border-slate-200 bg-white sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+        <div className="p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            BSJP Prioritas Sore Ini
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+            {stats.priorityCount} emiten
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Lulus &ge; 5/6 pola BSJP &amp; bebas FCA
+          </div>
+        </div>
+
+        <div className="p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Total Kandidat Layak BSJP
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {stats.qualifiedCount} emiten
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Dari {stocks.length} emiten likuid BEI (&ge; Rp 8 M/hari)
+          </div>
+        </div>
+
+        <div className="p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Rata-Rata Win Rate Besok (6B)
+          </div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {stats.avgWinRate.toFixed(1)}%
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Avg puncak naik H+1: +{stats.avgPeak.toFixed(2)}% (data 6 bulan)
+          </div>
+        </div>
+
+        <div className="p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Jendela Eksekusi Disiplin
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            <Clock className="h-3.5 w-3.5 text-slate-500" />
+            <span>15:35–15:50 WIB</span>
+          </div>
+          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+            Jual cepat / CL besok 09:00–09:45 WIB
+          </div>
+        </div>
+      </div>
+
+      {/* Overnight Global Risk Context (S&P 500, USD/IDR, US 10Y) */}
+      <MacroRadarStrip macroRadar={macroRadar} compactOvernight />
+
+      {/* Anti-FCA & Pattern Database Explanation */}
+      <div className="border border-slate-200 bg-white px-5 py-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+        <span className="font-semibold text-slate-900 dark:text-slate-100">
+          Metodologi BSJP Berbasis Basis Data 6 Bulan:
+        </span>{' '}
+        Setiap emiten diuji langsung terhadap seluruh histori candle 6 bulan terakhir untuk menghitung
+        probabilitas nyata (<span className="font-medium">Win Rate H+1 &ge; +1,5%</span>, frekuensi{' '}
+        <span className="font-medium">Gap Up</span>, dan rata-rata risiko turun besok). Saham harga{' '}
+        <span className="font-mono">&le; Rp 50</span> (FCA) atau likuiditas di bawah Rp 8 Miliar/hari
+        otomatis diblokir agar Anda tidak terjebak ARB terkunci.
+      </div>
+
+      {/* BSJP Table */}
+      <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Peringkat Pola BSJP (Beli Sore Jual Pagi)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Klik baris emiten untuk melihat audit 6 syarat BSJP dan statistik backtest 6 bulan.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setShowMode('QUALIFIED')}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showMode === 'QUALIFIED'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Hanya Layak BSJP ({stats.qualifiedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMode('ALL')}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showMode === 'ALL'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Semua Emiten ({stocks.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="max-h-[380px] overflow-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+              <tr>
+                <th className="px-4 py-2.5 font-semibold">Emiten</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Harga &amp; 1H</th>
+                <th className="px-3 py-2.5 font-semibold">Status BSJP</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Tutup (CLV)</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Vol Ratio</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Win Rate H+1 (6B)</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Avg High H+1</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Avg Low H+1</th>
+                <th className="px-3 py-2.5 text-right font-semibold">TP Pagi</th>
+                <th className="px-4 py-2.5 text-right font-semibold">CL Pagi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {visibleStocks.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={10}
+                    className="px-6 py-10 text-center text-sm text-slate-500 dark:text-slate-400"
+                  >
+                    <p className="font-medium text-slate-700 dark:text-slate-300">
+                      Belum ada emiten likuid yang lulus syarat ketat BSJP pada penutupan terakhir.
+                    </p>
+                    <p className="mt-1 text-xs">
+                      Disiplin tidak memaksakan beli saat pasar lesu adalah bagian dari melindungi
+                      modal. Klik &ldquo;Semua Emiten&rdquo; untuk melihat statistik backtest 6
+                      bulan seluruh saham.
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                visibleStocks.map((stock) => {
+                  const isSelected = activeStock?.symbol === stock.symbol;
+                  const { bsjp } = stock;
+                  return (
+                    <tr
+                      key={stock.symbol}
+                      onClick={() => setSelectedSymbol(stock.symbol)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-slate-100/90 dark:bg-slate-800/80'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {stock.symbol}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatCompactIdr(stock.indicators.avgValue20Idr)}/hari
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {formatRp(stock.lastClose)}
+                        </div>
+                        <div
+                          className={`text-[11px] ${
+                            stock.changePct >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {formatSignedPct(stock.changePct)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div
+                          className={`font-semibold ${
+                            bsjp.grade === 'PRIORITAS'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : bsjp.grade === 'KANDIDAT'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {bsjp.grade === 'PRIORITAS'
+                            ? 'BSJP Prioritas'
+                            : bsjp.grade === 'KANDIDAT'
+                              ? 'Kandidat Pantau'
+                              : 'Tidak Layak'}{' '}
+                          <span className="font-mono font-normal">
+                            ({bsjp.passedChecks}/{bsjp.totalChecks})
+                          </span>
+                        </div>
+                        <div className="max-w-[220px] truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {bsjp.headline}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                        {Math.round(stock.indicators.closeLocationValue * 100)}%
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                        {stock.indicators.volumeRatio.toFixed(2)}x
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        {bsjp.backtest.sampleCount > 0 ? (
+                          <div>
+                            <span
+                              className={`font-semibold ${
+                                bsjp.backtest.winRateNextDayPct >= 60
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : bsjp.backtest.winRateNextDayPct < 45
+                                    ? 'text-red-700 dark:text-red-400'
+                                    : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {bsjp.backtest.winRateNextDayPct.toFixed(0)}%
+                            </span>
+                            <span className="ml-1 text-[11px] text-slate-500 dark:text-slate-400">
+                              ({bsjp.backtest.sampleCount}x)
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {bsjp.backtest.sampleCount > 0
+                          ? `+${bsjp.backtest.avgNextHighPct.toFixed(2)}%`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-red-700 dark:text-red-400">
+                        {bsjp.backtest.sampleCount > 0
+                          ? `${bsjp.backtest.avgNextLowPct.toFixed(2)}%`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {bsjp.plan.morningTp1.toLocaleString('id-ID')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-red-700 dark:text-red-400">
+                        {bsjp.plan.morningCutLoss.toLocaleString('id-ID')}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Active BSJP Stock Detail & 6-Month Backtest Breakdown */}
+      {activeStock && (
+        <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+            <div>
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {activeStock.symbol}
+                </h3>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {activeStock.name} · {activeStock.sector}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                {activeStock.bsjp.headline}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onInspectStock(activeStock)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                Buka Grafik &amp; Sentimen
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAddToPortfolio(activeStock)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" />
+                Catat Posisi BSJP
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
+            {/* Left: 6-Month Backtest Evidence & Morning Plan */}
+            <div className="space-y-5 p-6 lg:col-span-6">
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Basis Data Backtest Pola 6 Bulan ({activeStock.symbol})
+                </h4>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Dihitung langsung dari seluruh hari bursa 6 bulan terakhir saat {activeStock.symbol}{' '}
+                  mencetak penutupan kuat (+1,8%+, CLV &ge; 70%, Vol &ge; 1,2x).
+                </p>
+
+                <dl className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-4 dark:border-slate-800">
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Sampel Pola</dt>
+                    <dd className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {activeStock.bsjp.backtest.sampleCount} hari
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Win Rate &ge;+1.5%</dt>
+                    <dd className="mt-1 font-mono text-base font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {activeStock.bsjp.backtest.sampleCount > 0
+                        ? `${activeStock.bsjp.backtest.winRateNextDayPct.toFixed(0)}%`
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Frekuensi Gap Up</dt>
+                    <dd className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {activeStock.bsjp.backtest.sampleCount > 0
+                        ? `${activeStock.bsjp.backtest.gapUpRatePct.toFixed(0)}%`
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Avg High / Low H+1</dt>
+                    <dd className="mt-1 font-mono text-sm font-semibold tabular-nums">
+                      <span className="text-emerald-700 dark:text-emerald-400">
+                        +{activeStock.bsjp.backtest.avgNextHighPct.toFixed(1)}%
+                      </span>{' '}
+                      /{' '}
+                      <span className="text-red-700 dark:text-red-400">
+                        {activeStock.bsjp.backtest.avgNextLowPct.toFixed(1)}%
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Rencana Eksekusi BSJP (Fraksi BEI)
+                  </h4>
+                  <span
+                    className={`text-xs font-medium ${getManipulationRiskClass(activeStock.manipulationRisk)}`}
+                  >
+                    Risiko Jebakan: {getManipulationRiskLabel(activeStock.manipulationRisk)}
+                  </span>
+                </div>
+
+                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Estimasi Beli Sore</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatRp(activeStock.bsjp.plan.entryClose)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Cut Loss Pagi (Ketat)</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-red-700 dark:text-red-400">
+                      {formatRp(activeStock.bsjp.plan.morningCutLoss)} (-
+                      {activeStock.bsjp.plan.riskPct.toFixed(2)}%)
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Target Jual Pagi (TP1)</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {formatRp(activeStock.bsjp.plan.morningTp1)} (+
+                      {activeStock.bsjp.plan.rewardTp1Pct.toFixed(2)}%)
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Target Ekstensi (TP2)</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {formatRp(activeStock.bsjp.plan.morningTp2)}
+                    </dd>
+                  </div>
+                </dl>
+
+                <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  {activeStock.bsjp.executionRule}
+                </p>
+              </div>
+            </div>
+
+            {/* Right: 6-Rule BSJP Checklist */}
+            <div className="p-6 lg:col-span-6">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Audit 6 Syarat Pola BSJP
+                </h4>
+                <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                  {activeStock.bsjp.passedChecks}/{activeStock.bsjp.totalChecks} terpenuhi
+                </span>
+              </div>
+
+              <ul className="mt-4 space-y-3">
+                {activeStock.bsjp.checks.map((check) => (
+                  <li key={check.label} className="flex items-start gap-2.5 text-xs">
+                    {check.passed ? (
+                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                    )}
+                    <div>
+                      <div
+                        className={
+                          check.passed
+                            ? 'font-medium text-slate-900 dark:text-slate-100'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }
+                      >
+                        {check.label}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {check.detail}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

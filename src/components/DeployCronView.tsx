@@ -16,15 +16,16 @@ const VERCEL_JSON_SNIPPET = `{
   "crons": [
     {
       "path": "/api/cron/scan",
-      "schedule": "15 2 * * 1-5"
+      "schedule": "40 8 * * 1-5"
     }
   ]
 }`;
 
-const GITHUB_WORKFLOW_SNIPPET = `name: Pilar IDX Cron Ping (Jam Bursa BEI)
+const GITHUB_WORKFLOW_SNIPPET = `name: Pilar IDX Cron Ping (Jam Bursa & BSJP 15:40 WIB)
 on:
   schedule:
     - cron: '*/30 2-9 * * 1-5' # 09:00-16:00 WIB (Senin-Jumat)
+    - cron: '40 8 * * 1-5'     # Jendela BSJP 15:40 WIB
   workflow_dispatch:
 
 jobs:

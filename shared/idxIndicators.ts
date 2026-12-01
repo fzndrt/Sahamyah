@@ -1,11 +1,16 @@
 import type {
   AraWatchInfo,
+  BsjpAnalysis,
+  BsjpBacktestStats,
+  BsjpGrade,
+  BsjpPlan,
   Candle,
   ConfluenceCheck,
   ExitUrgency,
   ExitWarning,
   IndexSummary,
   InvisiblePattern,
+  MacroRadarSummary,
   ManipulationRisk,
   SignalStatus,
   StockAnalysis,
@@ -13,6 +18,7 @@ import type {
   TradePlan,
   TrendRegime,
 } from './idxTypes.ts';
+import { computeStockMacroAlignment } from './idxMacro.ts';
 import { getBeiAraLimitPct, roundToBeiTick } from './idxUniverse.ts';
 
 export interface RawOhlcv {
@@ -137,7 +143,6 @@ export function calcAtr(candles: RawOhlcv[], period = 14): number {
 
 /**
  * Chaikin Money Flow (CMF 20): mengukur akumulasi vs distribusi institusi secara kumulatif.
- * Nilai > +0.08 = akumulasi kuat; < -0.08 = distribusi tersembunyi.
  */
 export function calcCmf(candles: RawOhlcv[], period = 20): number {
   const window = candles.slice(-period);
@@ -177,9 +182,6 @@ export function calcMfi(candles: RawOhlcv[], period = 14): number {
   return 100 - 100 / (1 + ratio);
 }
 
-/**
- * On-Balance Volume (OBV) Series
- */
 export function calcObvSeries(candles: RawOhlcv[]): number[] {
   const obv: number[] = [];
   let running = 0;
@@ -191,6 +193,74 @@ export function calcObvSeries(candles: RawOhlcv[]): number[] {
     obv.push(running);
   }
   return obv;
+}
+
+/**
+ * Backtest Historis 6 Bulan Nyata untuk Pola BSJP (Beli Sore Jual Pagi):
+ * Mengukur pada hari-hari historis saat emiten tutup kuat (+1.8%+, CLV >= 0.70, Vol >= 1.2x),
+ * seberapa sering besok harinya benar-benar memberi dorongan naik >= +1.5% (di atas fee BEI 0.4%).
+ */
+export function runBsjpHistoricalBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
+  if (raw.length < 25) {
+    return {
+      sampleCount: 0,
+      winRateNextDayPct: 0,
+      gapUpRatePct: 0,
+      avgNextHighPct: 0,
+      avgNextLowPct: 0,
+    };
+  }
+
+  let sampleCount = 0;
+  let wins = 0;
+  let gapUps = 0;
+  let sumNextHighPct = 0;
+  let sumNextLowPct = 0;
+
+  for (let i = 20; i < raw.length - 1; i++) {
+    const cur = raw[i];
+    const prev = raw[i - 1];
+    const next = raw[i + 1];
+
+    if (prev.close <= 0 || cur.close <= 0) continue;
+    const dayPct = ((cur.close - prev.close) / prev.close) * 100;
+    const rng = cur.high - cur.low;
+    const clv = rng > 0 ? (cur.close - cur.low) / rng : 0.5;
+
+    let volSum = 0;
+    for (let j = i - 20; j < i; j++) volSum += raw[j].volume;
+    const volMa = volSum / 20;
+    const volRatio = volMa > 0 ? cur.volume / volMa : 1;
+
+    // Historical BSJP footprint: strong green close near high with above-average volume
+    if (dayPct >= 1.8 && dayPct <= 15 && clv >= 0.7 && volRatio >= 1.2) {
+      sampleCount++;
+      const nextHighPct = ((next.high - cur.close) / cur.close) * 100;
+      const nextLowPct = ((next.low - cur.close) / cur.close) * 100;
+      sumNextHighPct += nextHighPct;
+      sumNextLowPct += nextLowPct;
+      if (nextHighPct >= 1.5) wins++;
+      if (next.open > cur.close) gapUps++;
+    }
+  }
+
+  if (sampleCount === 0) {
+    return {
+      sampleCount: 0,
+      winRateNextDayPct: 0,
+      gapUpRatePct: 0,
+      avgNextHighPct: 0,
+      avgNextLowPct: 0,
+    };
+  }
+
+  return {
+    sampleCount,
+    winRateNextDayPct: Number(((wins / sampleCount) * 100).toFixed(1)),
+    gapUpRatePct: Number(((gapUps / sampleCount) * 100).toFixed(1)),
+    avgNextHighPct: Number((sumNextHighPct / sampleCount).toFixed(2)),
+    avgNextLowPct: Number((sumNextLowPct / sampleCount).toFixed(2)),
+  };
 }
 
 export function analyzeIndex(raw: RawOhlcv[], symbol: string, name: string): IndexSummary | null {
@@ -237,6 +307,7 @@ export function analyzeStock(
   raw: RawOhlcv[],
   options?: {
     ihsgReturn20dPct?: number | null;
+    macroRadar?: MacroRadarSummary | null;
     dataProvider?: string;
     isStale?: boolean;
   }
@@ -265,7 +336,6 @@ export function analyzeStock(
   const rsi14 = rsi14Series[lastIdx] ?? 50;
   const prevRsi14 = rsi14Series[lastIdx - 1] ?? rsi14;
 
-  // Volume 20-day average & average daily value traded (Rp)
   const volWindow = raw.slice(Math.max(0, lastIdx - 20), lastIdx);
   const volumeMa20 =
     volWindow.length > 0
@@ -277,7 +347,6 @@ export function analyzeStock(
       : last.close * last.volume;
   const volumeRatio = volumeMa20 > 0 ? last.volume / volumeMa20 : 1;
 
-  // OBV 10-day trend
   const obvNow = obvSeries[lastIdx];
   const obv10Ago = obvSeries[Math.max(0, lastIdx - 10)];
   const obvDiff = obvNow - obv10Ago;
@@ -285,7 +354,6 @@ export function analyzeStock(
   const obvTrend: 'Akumulasi' | 'Netral' | 'Distribusi' =
     obvDiff > obvThreshold ? 'Akumulasi' : obvDiff < -obvThreshold ? 'Distribusi' : 'Netral';
 
-  // Relative Strength vs IHSG (20 trading days)
   const ref20 = raw[Math.max(0, lastIdx - 20)];
   const stockReturn20d = ref20.close > 0 ? ((last.close - ref20.close) / ref20.close) * 100 : 0;
   const relativeStrengthVsIhsg20d =
@@ -293,13 +361,11 @@ export function analyzeStock(
       ? Number((stockReturn20d - options.ihsgReturn20dPct).toFixed(2))
       : null;
 
-  // VCP Volatility Contraction Ratio & Close Location Value (CLV)
   const vcpRatio = atr20 > 0 ? atr5 / atr20 : 1;
   const dayRange = last.high - last.low;
   const closeLocationValue = dayRange > 0 ? (last.close - last.low) / dayRange : 0.5;
   const araLimitPct = getBeiAraLimitPct(prev.close);
 
-  // Swing support / resistance over prior 20 & 10 sessions
   const recent20 = raw.slice(Math.max(0, lastIdx - 19), lastIdx + 1);
   const prior20 = raw.slice(Math.max(0, lastIdx - 20), lastIdx);
   const prior10 = raw.slice(Math.max(0, lastIdx - 10), lastIdx);
@@ -340,7 +406,6 @@ export function analyzeStock(
     araLimitPct,
   };
 
-  // --- Trend Regime Classification ---
   let trend: TrendRegime = 'Konsolidasi';
   if (last.close > ema20 && ema20 > ema50) {
     trend = 'Uptrend Kuat';
@@ -352,11 +417,10 @@ export function analyzeStock(
     trend = 'Distribusi / Lemah';
   }
 
-  // --- Invisible Patterns & Anti-Manipulation Guardrails ("Tidak Bisa Dikadalin") ---
+  // --- Invisible Patterns & Anti-Manipulation Guardrails ---
   const invisiblePatterns: InvisiblePattern[] = [];
   const manipulationFlags: string[] = [];
 
-  // 1. Divergence Detection (compare recent 5-day window vs prior 6..18-day window)
   const recentWindowStart = Math.max(0, lastIdx - 4);
   const olderWindowStart = Math.max(0, lastIdx - 18);
   const olderWindowEnd = Math.max(olderWindowStart + 1, lastIdx - 5);
@@ -399,31 +463,24 @@ export function analyzeStock(
     recentMinRsi > olderMinRsi + 4 &&
     recentMinRsi < 48;
 
-  // 2. Bull Trap / Fake Breakout (guyuran di puncak intraday)
   const bullTrap =
     last.high > prevResistance20 &&
     closeLocationValue < 0.35 &&
     volumeRatio >= 1.35;
 
-  // 3. Silent Institutional Distribution (Churning: volume meledak tapi harga macet/melemah)
   const silentChurning =
     volumeRatio >= 1.9 &&
     changePct < 0.6 &&
     distanceToEma20Pct > 2.0 &&
     closeLocationValue < 0.45;
 
-  // 4. Price rising over 5 days while CMF negative (distribusi halus saat ritel FOMO)
   const price5Ago = raw[Math.max(0, lastIdx - 5)].close;
   const priceUp5d = price5Ago > 0 ? ((last.close - price5Ago) / price5Ago) * 100 : 0;
   const stealthDistribution = priceUp5d > 2.5 && cmf20 < -0.06 && obvTrend === 'Distribusi';
 
-  // 5. Thin Liquidity / Gorengan Risk (< Rp 5 Miliar rata-rata 20H)
-  const thinLiquidity = avgValue20Idr < 5_000_000_000;
-
-  // 6. Overextended / FOMO Trap
+  const pennyOrFcaRisk = last.close <= 50;
+  const thinLiquidity = avgValue20Idr < 5_000_000_000 || pennyOrFcaRisk;
   const overextendedFomo = distanceToEma20Pct > 12 || rsi14 > 78 || mfi14 > 85;
-
-  // 7. Stealth Institutional Accumulation
   const stealthAccumulation =
     cmf20 >= 0.1 &&
     obvTrend === 'Akumulasi' &&
@@ -470,7 +527,9 @@ export function analyzeStock(
     });
   }
 
-  if (thinLiquidity) {
+  if (pennyOrFcaRisk) {
+    manipulationFlags.push(`Saham Rp <= 50 (Risiko Papan FCA): Diblokir otomatis karena rawan terkunci ARB.`);
+  } else if (avgValue20Idr < 5_000_000_000) {
     manipulationFlags.push(`Likuiditas Tipis: Rata-rata transaksi Rp ${(avgValue20Idr / 1e9).toFixed(2)} M/hari (< Rp 5 M) rawan slippage & manipulasi.`);
   }
 
@@ -502,13 +561,18 @@ export function analyzeStock(
   }
 
   let manipulationRisk: ManipulationRisk = 'RENDAH';
-  if (bullTrap || (bearishDivergence && (silentChurning || stealthDistribution)) || manipulationFlags.length >= 2) {
+  if (
+    bullTrap ||
+    pennyOrFcaRisk ||
+    (bearishDivergence && (silentChurning || stealthDistribution)) ||
+    manipulationFlags.length >= 2
+  ) {
     manipulationRisk = 'TINGGI';
   } else if (manipulationFlags.length === 1) {
     manipulationRisk = 'SEDANG';
   }
 
-  // --- Early Exit / Breakdown Detection ("Sebelum Harga Longsor") ---
+  // --- Early Exit / Breakdown Detection ---
   const exitWarnings: ExitWarning[] = [];
 
   const brokeBelowEma20 = prev.close >= prevEma20 && last.close < ema20;
@@ -611,7 +675,6 @@ export function analyzeStock(
   const araPriceEstimate = roundToBeiTick(last.close * (1 + getBeiAraLimitPct(last.close) / 100), 'floor');
   const arbPriceEstimate = roundToBeiTick(last.close * (1 - getBeiAraLimitPct(last.close) / 100), 'ceil');
 
-  // Count consecutive or recent strong expansion sessions (close near high + gain >= 3.5%)
   let expansionStreak = 0;
   for (let i = lastIdx; i >= Math.max(1, lastIdx - 4); i--) {
     const c = raw[i];
@@ -701,7 +764,113 @@ export function analyzeStock(
     });
   }
 
-  // --- Objective Trade Plan (BEI Tick-Rounded) ---
+  // --- BSJP (Beli Sore Jual Pagi) Pattern + Real 6-Month Historical Backtest ---
+  const bsjpBacktest = runBsjpHistoricalBacktest(raw);
+  const bsjpLiquidityOk = last.close > 50 && avgValue20Idr >= 8_000_000_000;
+  const bsjpGainZoneOk = changePct >= 1.5 && changePct <= 11.5;
+  const bsjpStrongCloseOk = closeLocationValue >= 0.76 && last.close >= last.open;
+  const bsjpVolumeOk = volumeRatio >= 1.25;
+  const bsjpFlowTrendOk = cmf20 >= 0 && last.close >= ema20 * 0.995 && !bullTrap && !bearishDivergence;
+  const bsjpHistoryOk =
+    (bsjpBacktest.sampleCount >= 3 && bsjpBacktest.winRateNextDayPct >= 55) ||
+    (bsjpBacktest.sampleCount > 0 && bsjpBacktest.avgNextHighPct >= 2.0);
+
+  const bsjpChecks: ConfluenceCheck[] = [
+    {
+      label: 'Likuid & Non-FCA (Harga > Rp 50, Avg >= Rp 8 M/hari)',
+      passed: bsjpLiquidityOk,
+      detail: `Harga Rp ${last.close.toLocaleString('id-ID')} · Avg transaksi Rp ${(avgValue20Idr / 1e9).toFixed(1)} M/hari`,
+    },
+    {
+      label: 'Zona Kenaikan Awal Ideal (+1.5% s/d +11.5%)',
+      passed: bsjpGainZoneOk,
+      detail: `Perubahan hari ini ${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}% (menghindari saham yang sudah terlalu tinggi/overextended)`,
+    },
+    {
+      label: 'Tutup Kuat di Puncak Harian (CLV >= 76%)',
+      passed: bsjpStrongCloseOk,
+      detail: `Posisi tutup ${(closeLocationValue * 100).toFixed(0)}% dari rentang High–Low tanpa ekor atas panjang`,
+    },
+    {
+      label: 'Dorongan Volume Sore (>= 1.25x MA20)',
+      passed: bsjpVolumeOk,
+      detail: `Volume hari ini ${volumeRatio.toFixed(2)}x rata-rata 20 hari`,
+    },
+    {
+      label: 'Arus Uang & Tren Bersih (CMF >= 0, >= EMA 20, Bebas Jebakan)',
+      passed: bsjpFlowTrendOk,
+      detail: `CMF(20) ${cmf20 >= 0 ? '+' : ''}${cmf20.toFixed(2)} · Risiko jebakan: ${manipulationRisk}`,
+    },
+    {
+      label: 'Basis Data Pola 6 Bulan Mendukung Lanjutan Pagi',
+      passed: bsjpHistoryOk,
+      detail:
+        bsjpBacktest.sampleCount > 0
+          ? `${bsjpBacktest.sampleCount} sampel pola 6B: Win rate naik >= +1.5% besok ${bsjpBacktest.winRateNextDayPct.toFixed(0)}% (Avg High +${bsjpBacktest.avgNextHighPct.toFixed(2)}%)`
+          : 'Belum ada sampel pola penutupan kuat yang cukup dalam 6 bulan terakhir',
+    },
+  ];
+
+  const bsjpPassed = bsjpChecks.filter((c) => c.passed).length;
+
+  // BEI Tick-Rounded Morning Execution Plan
+  const entryClose = roundToBeiTick(last.close, 'nearest');
+  const rawMorningTp1Pct = Math.min(5.0, Math.max(2.2, bsjpBacktest.avgNextHighPct * 0.85 || 2.8));
+  const rawMorningTp2Pct = Math.min(8.5, Math.max(rawMorningTp1Pct + 1.8, bsjpBacktest.avgNextHighPct * 1.25 || 5.0));
+  const morningTp1 = roundToBeiTick(entryClose * (1 + rawMorningTp1Pct / 100), 'ceil');
+  const morningTp2 = roundToBeiTick(Math.max(morningTp1 * 1.015, entryClose * (1 + rawMorningTp2Pct / 100)), 'ceil');
+
+  // Tight morning Cut Loss: below today's low or -2.5% to -3.5% max
+  const midDayLow = last.low + (last.close - last.low) * 0.2;
+  const maxMorningCl = entryClose * 0.978; // min 2.2% room
+  const minMorningCl = entryClose * 0.962; // max 3.8% tight overnight risk cap
+  const morningCutLoss = roundToBeiTick(Math.min(maxMorningCl, Math.max(minMorningCl, midDayLow)), 'floor');
+  const bsjpRiskPct = Number((((entryClose - morningCutLoss) / entryClose) * 100).toFixed(2));
+  const bsjpRewardTp1Pct = Number((((morningTp1 - entryClose) / entryClose) * 100).toFixed(2));
+
+  const bsjpPlan: BsjpPlan = {
+    entryClose,
+    morningTp1,
+    morningTp2,
+    morningCutLoss,
+    riskPct: bsjpRiskPct,
+    rewardTp1Pct: bsjpRewardTp1Pct,
+  };
+
+  let bsjpGrade: BsjpGrade = 'TIDAK_LAYAK';
+  let bsjpQualified = false;
+  let bsjpHeadline = 'Belum memenuhi pola penutupan kuat untuk BSJP';
+
+  if (bsjpLiquidityOk && !bullTrap && manipulationRisk !== 'TINGGI') {
+    if (bsjpPassed >= 5 && bsjpStrongCloseOk && bsjpGainZoneOk) {
+      bsjpGrade = 'PRIORITAS';
+      bsjpQualified = true;
+      bsjpHeadline = `BSJP Prioritas (${bsjpPassed}/6) — Tutup kuat ${(closeLocationValue * 100).toFixed(0)}%, win rate 6B ${bsjpBacktest.winRateNextDayPct.toFixed(0)}%`;
+    } else if (bsjpPassed >= 4 && bsjpStrongCloseOk && changePct > 0.5) {
+      bsjpGrade = 'KANDIDAT';
+      bsjpQualified = true;
+      bsjpHeadline = `Kandidat BSJP (${bsjpPassed}/6) — Pantau kekuatan bid 15:35–15:50 WIB sebelum masuk`;
+    }
+  } else if (!bsjpLiquidityOk) {
+    bsjpHeadline = 'Diblokir BSJP: Likuiditas < Rp 8 Miliar/hari atau harga <= Rp 50 (Risiko FCA)';
+  } else if (bullTrap || manipulationRisk === 'TINGGI') {
+    bsjpHeadline = 'Diblokir BSJP: Terdeteksi pola jebakan/distribusi — rawan guyuran besok pagi';
+  }
+
+  const bsjp: BsjpAnalysis = {
+    qualified: bsjpQualified,
+    grade: bsjpGrade,
+    passedChecks: bsjpPassed,
+    totalChecks: bsjpChecks.length,
+    checks: bsjpChecks,
+    headline: bsjpHeadline,
+    executionRule:
+      'Masuk bertahap 15:35–15:50 WIB hanya jika harga tetap di dekat puncak harian & bid tebal. Jual cepat 09:00–09:45 WIB saat dorongan pagi mencapai TP1/TP2, atau langsung Cut Loss jika jebol batas CL pagi.',
+    backtest: bsjpBacktest,
+    plan: bsjpPlan,
+  };
+
+  // --- Objective Swing Trade Plan (BEI Tick-Rounded) ---
   const entryMin = roundToBeiTick(Math.min(last.close, Math.max(ema20, last.close - 0.35 * atr14)), 'floor');
   const entryMax = roundToBeiTick(last.close + 0.25 * atr14, 'ceil');
   const entryMid = (entryMin + entryMax) / 2;
@@ -741,7 +910,7 @@ export function analyzeStock(
     estimatedHorizonDays: atrPercent >= 2.8 ? '3–7 hari bursa' : '5–12 hari bursa',
   };
 
-  // --- 7 Transparent Real-Money Confluence Rules (including Institutional Flow & Anti-Trap) ---
+  // --- 7 Transparent Real-Money Swing Confluence Rules ---
   const trendCheck = last.close >= ema20 * 0.995 && ema20 >= ema50 * 0.99;
   const momentumCheck = macdData.histogram > macdData.prevHistogram && macdData.histogram >= -0.5;
   const rsiHealthyCheck = rsi14 >= 45 && rsi14 <= 68;
@@ -793,7 +962,6 @@ export function analyzeStock(
 
   const confluencePassed = confluenceChecks.filter((c) => c.passed).length;
 
-  // --- Final Signal Classification (HARD GUARDRAILS FOR REAL MONEY) ---
   let signal: SignalStatus = 'PANTAU';
   let setupLabel = 'Konsolidasi — Tunggu Konfirmasi';
 
@@ -806,9 +974,11 @@ export function analyzeStock(
         : 'Waspada Distribusi — Perketat Stop Loss';
   } else if (manipulationRisk === 'TINGGI' || thinLiquidity) {
     signal = 'HINDARI';
-    setupLabel = thinLiquidity
-      ? 'Diblokir Filter Likuiditas (< Rp 5 M/hari)'
-      : 'Diblokir Filter Anti-Jebakan — Risiko Manipulasi Tinggi';
+    setupLabel = pennyOrFcaRisk
+      ? 'Diblokir Filter Non-FCA (Harga <= Rp 50)'
+      : thinLiquidity
+        ? 'Diblokir Filter Likuiditas (< Rp 5 M/hari)'
+        : 'Diblokir Filter Anti-Jebakan — Risiko Manipulasi Tinggi';
   } else if (confluencePassed >= 6 && exitUrgency === 'AMAN' && antiTrapCheck) {
     signal = 'SETUP_BELI';
     setupLabel =
@@ -834,7 +1004,6 @@ export function analyzeStock(
     setupLabel = 'Ada Catatan Risiko — Tunggu Konfirmasi Bersih';
   }
 
-  // Last 65 trading sessions for candlestick chart
   const chartStart = Math.max(0, raw.length - 65);
   const candles: Candle[] = raw.slice(chartStart).map((c, offset) => {
     const idx = chartStart + offset;
@@ -878,6 +1047,8 @@ export function analyzeStock(
     manipulationFlags,
     invisiblePatterns,
     araWatch,
+    bsjp,
+    macroAlignment: computeStockMacroAlignment(symbol, sector, options?.macroRadar ?? null),
     indicators,
     tradePlan,
     candles,

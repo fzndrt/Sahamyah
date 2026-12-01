@@ -1,9 +1,11 @@
 import {
   Activity,
   Briefcase,
+  Clock,
   Menu,
   Moon,
   RefreshCw,
+  Rocket,
   Server,
   ShieldAlert,
   Sun,
@@ -15,12 +17,14 @@ import type {
   PortfolioPosition,
   StockAnalysis,
 } from '../shared/idxTypes.ts';
+import { BsjpView } from './components/BsjpView.tsx';
 import { DeployCronView } from './components/DeployCronView.tsx';
 import { ExitAlertView } from './components/ExitAlertView.tsx';
+import { IpoRadarView } from './components/IpoRadarView.tsx';
 import { PortfolioRiskView } from './components/PortfolioRiskView.tsx';
 import { ScreenerView } from './components/ScreenerView.tsx';
 
-type NavTab = 'screener' | 'alerts' | 'portfolio' | 'deploy';
+type NavTab = 'screener' | 'bsjp' | 'ipo' | 'alerts' | 'portfolio' | 'deploy';
 
 const PORTFOLIO_STORAGE_KEY = 'pilar_idx_positions_v1';
 const THEME_STORAGE_KEY = 'pilar_idx_theme_v1';
@@ -28,6 +32,8 @@ const LAST_SCAN_STORAGE_KEY = 'pilar_idx_last_scan_v1';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'screener', label: 'Screener Swing', icon: Activity },
+  { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
+  { id: 'ipo', label: 'Radar IPO', icon: Rocket },
   { id: 'alerts', label: 'Alert Keluar', icon: ShieldAlert },
   { id: 'portfolio', label: 'Portofolio & Risiko', icon: Briefcase },
   { id: 'deploy', label: 'Deploy & Cronjob', icon: Server },
@@ -188,6 +194,7 @@ export default function App() {
             failoverUsed: stock.dataProvider.includes('Failover'),
             providerNotes: stock.dataProvider,
             ihsg: null,
+            macroRadar: null,
             stocks: [stock],
             failedSymbols: [],
             summary: {
@@ -197,6 +204,8 @@ export default function App() {
               pantauCount: stock.signal === 'PANTAU' ? 1 : 0,
               araWatchCount: stock.araWatch.isCandidate ? 1 : 0,
               trapBlockedCount: stock.manipulationFlags.length > 0 ? 1 : 0,
+              bsjpPriorityCount: stock.bsjp.grade === 'PRIORITAS' ? 1 : 0,
+              bsjpCandidateCount: stock.bsjp.qualified ? 1 : 0,
             },
           };
         }
@@ -216,6 +225,8 @@ export default function App() {
             trapBlockedCount: nextStocks.filter(
               (s) => s.manipulationRisk === 'TINGGI' || s.manipulationFlags.length > 0
             ).length,
+            bsjpPriorityCount: nextStocks.filter((s) => s.bsjp.grade === 'PRIORITAS').length,
+            bsjpCandidateCount: nextStocks.filter((s) => s.bsjp.qualified).length,
           },
         };
       });
@@ -411,6 +422,18 @@ export default function App() {
               onRetry={() => fetchMarketScan(true)}
             />
           )}
+
+          {activeTab === 'bsjp' && (
+            <BsjpView
+              stocks={scanData?.stocks ?? []}
+              macroRadar={scanData?.macroRadar ?? null}
+              loading={loading}
+              onInspectStock={handleInspectStock}
+              onAddToPortfolio={handleAddFromDetail}
+            />
+          )}
+
+          {activeTab === 'ipo' && <IpoRadarView />}
 
           {activeTab === 'alerts' && (
             <ExitAlertView

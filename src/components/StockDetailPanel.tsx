@@ -207,6 +207,23 @@ export function StockDetailPanel({
               Risiko Jebakan: {getManipulationRiskLabel(stock.manipulationRisk)}
             </span>
             <span aria-hidden="true">·</span>
+            <span
+              className={`font-medium ${
+                stock.macroAlignment.status === 'TAILWIND'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : stock.macroAlignment.status === 'HEADWIND'
+                    ? 'text-red-700 dark:text-red-400'
+                    : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Makro:{' '}
+              {stock.macroAlignment.status === 'TAILWIND'
+                ? 'Didukung Katalis'
+                : stock.macroAlignment.status === 'HEADWIND'
+                  ? 'Tekanan Makro'
+                  : 'Netral'}
+            </span>
+            <span aria-hidden="true">·</span>
             <span>Penutupan {stock.lastDate}</span>
           </div>
         </div>
@@ -253,6 +270,10 @@ export function StockDetailPanel({
       >
         <div className="font-semibold">{realMoneyVerdict.title}</div>
         <p className="mt-0.5 leading-relaxed opacity-90">{realMoneyVerdict.detail}</p>
+        <p className="mt-1 text-[11px] leading-relaxed opacity-85">
+          <span className="font-semibold">Radar Penggerak ({stock.sector}):</span>{' '}
+          {stock.macroAlignment.detail}
+        </p>
       </div>
 
       {/* Main Split: Chart + Flow + News Left, Trade Plan + Anti-Trap + Checklist Right */}

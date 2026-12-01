@@ -4,6 +4,8 @@ export type ExitUrgency = 'KRITIS' | 'TINGGI' | 'WASPADA' | 'AMAN';
 
 export type ManipulationRisk = 'RENDAH' | 'SEDANG' | 'TINGGI';
 
+export type BsjpGrade = 'PRIORITAS' | 'KANDIDAT' | 'TIDAK_LAYAK';
+
 export type TrendRegime =
   | 'Uptrend Kuat'
   | 'Pullback Sehat'
@@ -95,6 +97,64 @@ export interface AraWatchInfo {
   riskNote: string;
 }
 
+export interface BsjpBacktestStats {
+  sampleCount: number; // Number of historical BSJP-like days in last 6 months
+  winRateNextDayPct: number; // % of times next day's High >= +1.5% above close
+  gapUpRatePct: number; // % of times next day's Open > close
+  avgNextHighPct: number; // Average next-day high % above close
+  avgNextLowPct: number; // Average next-day low % below close (negative number)
+}
+
+export interface BsjpPlan {
+  entryClose: number;
+  morningTp1: number;
+  morningTp2: number;
+  morningCutLoss: number;
+  riskPct: number;
+  rewardTp1Pct: number;
+}
+
+export interface BsjpAnalysis {
+  qualified: boolean;
+  grade: BsjpGrade;
+  passedChecks: number;
+  totalChecks: number;
+  checks: ConfluenceCheck[];
+  headline: string;
+  executionRule: string;
+  backtest: BsjpBacktestStats;
+  plan: BsjpPlan;
+}
+
+export interface MacroDriverItem {
+  id: 'USDIDR' | 'GOLD' | 'OIL' | 'SP500' | 'US10Y';
+  symbol: string;
+  name: string;
+  unit: string;
+  lastValue: number;
+  change1dPct: number;
+  change5dPct: number;
+  idxImpact: 'POSITIF' | 'NETRAL' | 'NEGATIF';
+  affectedSectors: string[];
+  affectedSymbols: string[];
+  summary: string;
+  lastDate: string;
+}
+
+export interface MacroRadarSummary {
+  fetchedAt: string;
+  foreignFlowEnvironment: 'MENDUKUNG' | 'NETRAL' | 'TERTEKAN';
+  headline: string;
+  favoredSectors: string[];
+  pressuredSectors: string[];
+  drivers: MacroDriverItem[];
+}
+
+export interface StockMacroAlignment {
+  status: 'TAILWIND' | 'NETRAL' | 'HEADWIND';
+  detail: string;
+}
+
 export interface StockAnalysis {
   symbol: string;
   yahooTicker: string;
@@ -121,6 +181,8 @@ export interface StockAnalysis {
   manipulationFlags: string[];
   invisiblePatterns: InvisiblePattern[];
   araWatch: AraWatchInfo;
+  bsjp: BsjpAnalysis;
+  macroAlignment: StockMacroAlignment;
   indicators: TechnicalSnapshot;
   tradePlan: TradePlan;
   candles: Candle[];
@@ -149,6 +211,7 @@ export interface MarketScanResponse {
   failoverUsed: boolean;
   providerNotes: string;
   ihsg: IndexSummary | null;
+  macroRadar: MacroRadarSummary | null;
   stocks: StockAnalysis[];
   failedSymbols: string[];
   summary: {
@@ -158,6 +221,8 @@ export interface MarketScanResponse {
     pantauCount: number;
     araWatchCount: number;
     trapBlockedCount: number;
+    bsjpPriorityCount: number;
+    bsjpCandidateCount: number;
   };
 }
 
@@ -206,6 +271,12 @@ export interface CronScanReport {
   stale: boolean;
   failoverUsed: boolean;
   ihsg: IndexSummary | null;
+  macroRadar: {
+    foreignFlowEnvironment: 'MENDUKUNG' | 'NETRAL' | 'TERTEKAN';
+    headline: string;
+    favoredSectors: string[];
+    pressuredSectors: string[];
+  } | null;
   buySetups: Array<{
     symbol: string;
     lastClose: number;
@@ -220,6 +291,18 @@ export interface CronScanReport {
     confluence: string;
     cmf20: number;
     manipulationRisk: ManipulationRisk;
+  }>;
+  bsjpCandidates: Array<{
+    symbol: string;
+    lastClose: number;
+    changePct: number;
+    grade: BsjpGrade;
+    clvPct: number;
+    winRateNextDayPct: number;
+    avgNextHighPct: number;
+    sampleCount: number;
+    morningTp1: number;
+    morningCutLoss: number;
   }>;
   araWatchCandidates: Array<{
     symbol: string;
@@ -242,4 +325,175 @@ export interface CronScanReport {
     discordSent: boolean;
     message?: string;
   };
+  ipoRadar?: {
+    activeNewListings: Array<{
+      symbol: string;
+      name: string;
+      tradingDay: number;
+      livePrice: number;
+      autoVerdictLabel: string;
+      autoDecisionSummary: string;
+    }>;
+    upcomingIpos: Array<{
+      symbol: string;
+      name: string;
+      priceRangeText: string;
+      ipoValueBillionIdr: number | null;
+      autoVerdictLabel: string;
+      autoDecisionSummary: string;
+    }>;
+  };
 }
+
+export type IpoDecisionVerdict =
+  | 'HOLD_MULTI_ARA'
+  | 'HOLD_KETAT_TRAILING'
+  | 'JUAL_CEPAT_EXIT'
+  | 'HINDARI_DISTRIBUSI';
+
+export type IpoDayState =
+  | 'LOCKED_ARA'
+  | 'RECOVERED_ARA'
+  | 'CRACKED_ARA'
+  | 'LOCKED_ARB'
+  | 'SUSPENDED'
+  | 'NORMAL';
+
+export interface IpoDayRecord {
+  dayNumber: number;
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  changePctFromPrev: number;
+  gainFromIpoPct: number;
+  volume: number;
+  turnoverOfIpoPct: number | null;
+  cumulativeTurnoverPct: number | null;
+  dayState: IpoDayState;
+}
+
+export interface IpoAuditCheck {
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface IpoDay1LiveInput {
+  symbol: string;
+  ipoPrice: number;
+  ipoSharesMillion: number;
+  openPrice: number;
+  highPrice: number;
+  lowPrice: number;
+  currentPrice: number;
+  volumeLots: number;
+  bidQueueStatus: 'TEBAL_TERKUNCI' | 'MENIPIS' | 'BONGKAR';
+  underwriterFlow: 'TAHAN_AKUMULASI' | 'NETRAL' | 'DISTRIBUSI';
+}
+
+export interface IpoDay1Evaluation {
+  symbol: string;
+  ipoPrice: number;
+  ipoShares: number;
+  ipoValueIdr: number;
+  araLimitPct: number;
+  araPrice: number;
+  arbPrice: number;
+  currentGainPct: number;
+  turnoverPct: number;
+  clvPct: number;
+  isLockedAra: boolean;
+  touchedAraThenCracked: boolean;
+  verdict: IpoDecisionVerdict;
+  verdictTitle: string;
+  verdictAction: string;
+  pyramidingRule: string;
+  exitTriggerRule: string;
+  checks: IpoAuditCheck[];
+}
+
+export interface IpoHistoricalReport {
+  symbol: string;
+  name: string;
+  sector: string;
+  listingDate: string;
+  ipoPrice: number;
+  ipoPriceEstimated: boolean;
+  ipoShares: number | null;
+  ipoValueIdr: number | null;
+  tradingDaysSinceIpo: number;
+  currentPrice: number;
+  lastDate: string;
+  gainFromIpoPct: number;
+  athPrice: number;
+  athDate: string;
+  gainToAthPct: number;
+  drawdownFromAthPct: number;
+  lockedAraStreakFromDay1: number;
+  suspendedDays: number;
+  day1Evaluation: IpoDay1Evaluation;
+  currentPhaseVerdict: IpoDecisionVerdict;
+  currentPhaseTitle: string;
+  currentPhaseNote: string;
+  firstCrackDay: {
+    dayNumber: number;
+    date: string;
+    high: number;
+    close: number;
+    turnoverPct: number | null;
+  } | null;
+  history: IpoDayRecord[];
+  dataProvider: string;
+  isStale: boolean;
+}
+
+export type AutoIpoVerdict =
+  | IpoDecisionVerdict
+  | 'SIAP_PANTAU_RLCO_PROFILE'
+  | 'SIAP_PANTAU_HATI_HATI'
+  | 'WASPADA_DITUNDA';
+
+export interface AutoDiscoveredIpoItem {
+  symbol: string;
+  name: string;
+  stage: 'SEDANG_IPO_HARI_AWAL' | 'AKAN_IPO' | 'PASCA_IPO_TERBARU';
+  stageLabel: string;
+  ipoPriceMin: number | null;
+  ipoPriceMax: number | null;
+  priceRangeText: string;
+  ipoSharesMillion: number | null;
+  ipoValueBillionIdr: number | null;
+  estimatedAraPrice: number | null;
+  araLimitPct: number | null;
+  hasDelayOrCancelWarning: boolean;
+  headline: string;
+  source: string;
+  publishedAt: string;
+  newsLink: string;
+  listingDate: string | null;
+  tradingDaysSinceIpo: number | null;
+  livePrice: number | null;
+  gainFromIpoPct: number | null;
+  day1LockedAra: boolean | null;
+  day1TurnoverPct: number | null;
+  lockedAraStreak: number | null;
+  athPrice: number | null;
+  drawdownFromAthPct: number | null;
+  autoVerdict: AutoIpoVerdict;
+  autoVerdictLabel: string;
+  autoDecisionSummary: string;
+  telegramLine: string;
+}
+
+export interface AutoIpoRadarResponse {
+  scannedAt: string;
+  provider: string;
+  stale: boolean;
+  activeNewListings: AutoDiscoveredIpoItem[];
+  upcomingIpos: AutoDiscoveredIpoItem[];
+  recentListings: AutoDiscoveredIpoItem[];
+}
+
+

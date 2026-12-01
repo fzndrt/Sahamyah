@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import {
   dispatchServerNotifications,
   executeCronScan,
+  fetchIpoAnalysis,
   fetchSingleStockAnalysis,
   getNotificationConfigStatus,
   scanIdxMarket,
   verifyCronAuthorization,
 } from './shared/idxFetcher.ts';
+import { discoverAndAnalyzeIpos } from './shared/idxIpoRadar.ts';
 import { fetchStockSentiment } from './shared/idxSentiment.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -88,6 +90,41 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal memuat sentimen berita';
       res.status(400).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/ipo', async (req, res) => {
+    try {
+      const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol : '';
+      const ipoPriceRaw = typeof req.query.ipoPrice === 'string' ? Number(req.query.ipoPrice) : NaN;
+      const ipoSharesMillionRaw =
+        typeof req.query.ipoSharesMillion === 'string' ? Number(req.query.ipoSharesMillion) : NaN;
+
+      const report = await fetchIpoAnalysis(rawSymbol, {
+        ipoPrice: Number.isFinite(ipoPriceRaw) && ipoPriceRaw > 0 ? ipoPriceRaw : undefined,
+        ipoShares:
+          Number.isFinite(ipoSharesMillionRaw) && ipoSharesMillionRaw > 0
+            ? Math.round(ipoSharesMillionRaw * 1_000_000)
+            : undefined,
+      });
+
+      res.setHeader('Cache-Control', 's-maxage=120, stale-while-revalidate=300');
+      res.json(report);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal menganalisis emiten IPO IDX';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/ipo-radar', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await discoverAndAnalyzeIpos(force);
+      res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=600');
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal memindai radar IPO otomatis';
+      res.status(502).json({ error: message });
     }
   });
 

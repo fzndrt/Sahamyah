@@ -6,14 +6,17 @@ export interface IdxStockMeta {
 }
 
 export const IDX_UNIVERSE: IdxStockMeta[] = [
+  // Perbankan & Keuangan Likuid
   { symbol: 'BBCA', yahooTicker: 'BBCA.JK', name: 'Bank Central Asia Tbk', sector: 'Perbankan' },
   { symbol: 'BBRI', yahooTicker: 'BBRI.JK', name: 'Bank Rakyat Indonesia Tbk', sector: 'Perbankan' },
   { symbol: 'BMRI', yahooTicker: 'BMRI.JK', name: 'Bank Mandiri Tbk', sector: 'Perbankan' },
   { symbol: 'BBNI', yahooTicker: 'BBNI.JK', name: 'Bank Negara Indonesia Tbk', sector: 'Perbankan' },
   { symbol: 'BRIS', yahooTicker: 'BRIS.JK', name: 'Bank Syariah Indonesia Tbk', sector: 'Perbankan' },
+  // Telekomunikasi & Teknologi Likuid
   { symbol: 'TLKM', yahooTicker: 'TLKM.JK', name: 'Telkom Indonesia Tbk', sector: 'Telekomunikasi' },
   { symbol: 'EXCL', yahooTicker: 'EXCL.JK', name: 'XL Axiata Tbk', sector: 'Telekomunikasi' },
   { symbol: 'ISAT', yahooTicker: 'ISAT.JK', name: 'Indosat Tbk', sector: 'Telekomunikasi' },
+  // Energi, Batu Bara & Kontraktor Tambang Aktif
   { symbol: 'ASII', yahooTicker: 'ASII.JK', name: 'Astra International Tbk', sector: 'Otomotif & Industri' },
   { symbol: 'UNTR', yahooTicker: 'UNTR.JK', name: 'United Tractors Tbk', sector: 'Energi & Tambang' },
   { symbol: 'ADRO', yahooTicker: 'ADRO.JK', name: 'Alamtri Resources Indonesia Tbk', sector: 'Energi & Tambang' },
@@ -21,19 +24,28 @@ export const IDX_UNIVERSE: IdxStockMeta[] = [
   { symbol: 'ITMG', yahooTicker: 'ITMG.JK', name: 'Indo Tambangraya Megah Tbk', sector: 'Energi & Tambang' },
   { symbol: 'PGAS', yahooTicker: 'PGAS.JK', name: 'Perusahaan Gas Negara Tbk', sector: 'Energi & Tambang' },
   { symbol: 'MEDC', yahooTicker: 'MEDC.JK', name: 'Medco Energi Internasional Tbk', sector: 'Energi & Tambang' },
+  { symbol: 'DOID', yahooTicker: 'DOID.JK', name: 'BUMA Internasional Grup Tbk', sector: 'Energi & Tambang' },
   { symbol: 'BUMI', yahooTicker: 'BUMI.JK', name: 'Bumi Resources Tbk', sector: 'Energi & Tambang' },
   { symbol: 'ENRG', yahooTicker: 'ENRG.JK', name: 'Energi Mega Persada Tbk', sector: 'Energi & Tambang' },
+  { symbol: 'HRUM', yahooTicker: 'HRUM.JK', name: 'Harum Energy Tbk', sector: 'Energi & Tambang' },
+  { symbol: 'RAJA', yahooTicker: 'RAJA.JK', name: 'Rukun Raharja Tbk', sector: 'Distribusi Energi' },
+  // Mineral, Logam & Petrokimia Aktif
   { symbol: 'ANTM', yahooTicker: 'ANTM.JK', name: 'Aneka Tambang Tbk', sector: 'Mineral & Logam' },
   { symbol: 'INCO', yahooTicker: 'INCO.JK', name: 'Vale Indonesia Tbk', sector: 'Mineral & Logam' },
   { symbol: 'MDKA', yahooTicker: 'MDKA.JK', name: 'Merdeka Copper Gold Tbk', sector: 'Mineral & Logam' },
+  { symbol: 'PSAB', yahooTicker: 'PSAB.JK', name: 'J Resources Asia Pasifik Tbk', sector: 'Mineral & Logam' },
   { symbol: 'BRPT', yahooTicker: 'BRPT.JK', name: 'Barito Pacific Tbk', sector: 'Petrokimia & Energi' },
   { symbol: 'TPIA', yahooTicker: 'TPIA.JK', name: 'Chandra Asri Pacific Tbk', sector: 'Petrokimia & Energi' },
+  { symbol: 'ESSA', yahooTicker: 'ESSA.JK', name: 'ESSA Industries Indonesia Tbk', sector: 'Petrokimia & Energi' },
   { symbol: 'BREN', yahooTicker: 'BREN.JK', name: 'Barito Renewables Energy Tbk', sector: 'Energi Terbarukan' },
   { symbol: 'PGEO', yahooTicker: 'PGEO.JK', name: 'Pertamina Geothermal Energy Tbk', sector: 'Energi Terbarukan' },
+  // Konsumer, Ritel & Kesehatan Likuid
   { symbol: 'ICBP', yahooTicker: 'ICBP.JK', name: 'Indofood CBP Sukses Makmur Tbk', sector: 'Konsumer' },
   { symbol: 'INDF', yahooTicker: 'INDF.JK', name: 'Indofood Sukses Makmur Tbk', sector: 'Konsumer' },
   { symbol: 'MYOR', yahooTicker: 'MYOR.JK', name: 'Mayora Indah Tbk', sector: 'Konsumer' },
   { symbol: 'AMRT', yahooTicker: 'AMRT.JK', name: 'Sumber Alfaria Trijaya Tbk', sector: 'Ritel' },
+  { symbol: 'MAPA', yahooTicker: 'MAPA.JK', name: 'MAP Aktif Adiperkasa Tbk', sector: 'Ritel' },
+  { symbol: 'ACES', yahooTicker: 'ACES.JK', name: 'Aspirasi Hidup Indonesia Tbk', sector: 'Ritel' },
   { symbol: 'KLBF', yahooTicker: 'KLBF.JK', name: 'Kalbe Farma Tbk', sector: 'Kesehatan' },
   { symbol: 'MIKA', yahooTicker: 'MIKA.JK', name: 'Mitra Keluarga Karyasehat Tbk', sector: 'Kesehatan' },
   { symbol: 'CPIN', yahooTicker: 'CPIN.JK', name: 'Charoen Pokphand Indonesia Tbk', sector: 'Agribisnis & Pakan' },
