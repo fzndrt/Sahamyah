@@ -120,6 +120,8 @@ export interface BsjpBacktestStats {
   gapUpRatePct: number; // % of times next day's Open > close
   avgNextHighPct: number; // Average next-day high % above close
   avgNextLowPct: number; // Average next-day low % below close (negative number)
+  avgNextClosePct: number; // Average next-day close % vs entry close
+  morningFadeRatePct: number; // % of times next day closed red despite BSJP close (Bandar morning dump rate)
 }
 
 export interface BsjpPlan {
@@ -137,6 +139,8 @@ export interface BsjpAnalysis {
   passedChecks: number;
   totalChecks: number;
   checks: ConfluenceCheck[];
+  bandarSignal: 'AKUMULASI_KUAT' | 'NETRAL_TEKNIKAL' | 'RAWAN_GUYURAN';
+  bandarNote: string;
   headline: string;
   executionRule: string;
   backtest: BsjpBacktestStats;
@@ -319,6 +323,8 @@ export interface CronScanReport {
     clvPct: number;
     winRateNextDayPct: number;
     avgNextHighPct: number;
+    morningFadeRatePct: number;
+    bandarSignal: BsjpAnalysis['bandarSignal'];
     sampleCount: number;
     morningTp1: number;
     morningCutLoss: number;

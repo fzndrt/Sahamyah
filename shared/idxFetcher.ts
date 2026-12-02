@@ -615,12 +615,19 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
 
   if (report.bsjpCandidates.length > 0) {
     lines.push('');
-    lines.push(`KANDIDAT BSJP (Beli 15:35-15:50 / Jual Pagi 09:00-09:45 WIB):`);
+    lines.push(`KANDIDAT BSJP SMART-MONEY (Beli 15:40-15:50 / Jual Pagi 09:00-09:30 WIB):`);
     report.bsjpCandidates.slice(0, 5).forEach((item) => {
+      const bandarText =
+        item.bandarSignal === 'AKUMULASI_KUAT'
+          ? 'Akumulasi Kuat'
+          : item.bandarSignal === 'NETRAL_TEKNIKAL'
+            ? 'Netral'
+            : 'Rawan Guyuran';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.grade}] · WinRate 6B ${item.winRateNextDayPct.toFixed(0)}% (${item.sampleCount}x) | TP Pagi ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.grade} | ${bandarText}] · WR 6B ${item.winRateNextDayPct.toFixed(0)}% (${item.sampleCount}x) · Fade Sore ${item.morningFadeRatePct.toFixed(0)}% | TP Pagi ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
       );
     });
+    lines.push('  Catatan: Wajib cek Broker Summary (YP/AK/BK/MG) di sekuritas jam 15:45 WIB sebelum beli & jual di lonjakan pagi.');
   }
 
   lines.push('');
@@ -804,6 +811,8 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
       clvPct: Math.round(s.indicators.closeLocationValue * 100),
       winRateNextDayPct: s.bsjp.backtest.winRateNextDayPct,
       avgNextHighPct: s.bsjp.backtest.avgNextHighPct,
+      morningFadeRatePct: s.bsjp.backtest.morningFadeRatePct,
+      bandarSignal: s.bsjp.bandarSignal,
       sampleCount: s.bsjp.backtest.sampleCount,
       morningTp1: s.bsjp.plan.morningTp1,
       morningCutLoss: s.bsjp.plan.morningCutLoss,

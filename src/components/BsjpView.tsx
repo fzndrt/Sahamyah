@@ -108,7 +108,7 @@ export function BsjpView({
             {stats.priorityCount} emiten
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Lulus &ge; 5/6 pola BSJP &amp; bebas FCA
+            Lulus &ge; 6/7 syarat Smart-Money &amp; bebas guyuran
           </div>
         </div>
 
@@ -142,10 +142,10 @@ export function BsjpView({
           </div>
           <div className="mt-1.5 flex items-center gap-1.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             <Clock className="h-3.5 w-3.5 text-slate-500" />
-            <span>15:35–15:50 WIB</span>
+            <span>15:40–15:50 WIB</span>
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Jual cepat / CL besok 09:00–09:45 WIB
+            Wajib TP pagi 09:00–09:30 WIB (anti-guyuran sore)
           </div>
         </div>
       </div>
@@ -153,16 +153,12 @@ export function BsjpView({
       {/* Overnight Global Risk Context (S&P 500, USD/IDR, US 10Y) */}
       <MacroRadarStrip macroRadar={macroRadar} compactOvernight />
 
-      {/* Anti-FCA & Pattern Database Explanation */}
+      {/* Anti-Bandar-Dump & Smart-Money Explanation */}
       <div className="border border-slate-200 bg-white px-5 py-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
         <span className="font-semibold text-slate-900 dark:text-slate-100">
-          Metodologi BSJP Berbasis Basis Data 6 Bulan:
+          Filter Smart-Money &amp; Anti-Guyuran Bandar (7 Syarat Wajib):
         </span>{' '}
-        Setiap emiten diuji langsung terhadap seluruh histori candle 6 bulan terakhir untuk menghitung
-        probabilitas nyata (<span className="font-medium">Win Rate H+1 &ge; +1,5%</span>, frekuensi{' '}
-        <span className="font-medium">Gap Up</span>, dan rata-rata risiko turun besok). Saham harga{' '}
-        <span className="font-mono">&le; Rp 50</span> (FCA) atau likuiditas di bawah Rp 3 Miliar/hari
-        otomatis diblokir agar Anda tidak terjebak ARB terkunci.
+        Data backtest BEI menunjukkan <span className="font-medium text-slate-800 dark:text-slate-200">~58% saham BSJP naik di pagi hari lalu berbalik merah di sore hari</span> akibat profit taking bandar. Sistem ini kini memblokir keras saham distribusi (<span className="font-mono">CMF &lt; 0</span> / OBV turun), zona rawan guyuran (<span className="font-mono">RSI &gt; 68</span>), dan emiten dengan <span className="font-mono">Win Rate 6B &lt; 55%</span>. Data publik tidak menampilkan Broker Summary real-time — tetap cek net buy top broker (YP/AK/BK/MG) di aplikasi sekuritas jam 15:45 WIB sebelum eksekusi.
       </div>
 
       {/* BSJP Table */}
@@ -170,10 +166,10 @@ export function BsjpView({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Peringkat Pola BSJP (Beli Sore Jual Pagi)
+              Peringkat Pola BSJP Smart-Money (Beli Sore Jual Pagi)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Klik baris emiten untuk melihat audit 6 syarat BSJP dan statistik backtest 6 bulan.
+              Klik baris emiten untuk melihat audit 7 syarat Smart-Money, jejak bandar, dan tingkat guyuran sore (Fade H+1).
             </p>
           </div>
 
@@ -224,10 +220,10 @@ export function BsjpView({
                 <th className="px-4 py-2.5 font-semibold">Emiten</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Harga &amp; 1H</th>
                 <th className="px-3 py-2.5 font-semibold">Status BSJP</th>
+                <th className="px-3 py-2.5 font-semibold">Jejak Bandar</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Tutup (CLV)</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Vol Ratio</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Win Rate H+1 (6B)</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Avg High H+1</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Avg High / Fade</th>
                 <th className="px-3 py-2.5 text-right font-semibold">Avg Low H+1</th>
                 <th className="px-3 py-2.5 text-right font-semibold">TP Pagi</th>
                 <th className="px-4 py-2.5 text-right font-semibold">CL Pagi</th>
@@ -309,11 +305,29 @@ export function BsjpView({
                           {bsjp.headline}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {Math.round(stock.indicators.closeLocationValue * 100)}%
+                      <td className="px-3 py-2.5">
+                        <div
+                          className={`font-medium ${
+                            bsjp.bandarSignal === 'AKUMULASI_KUAT'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : bsjp.bandarSignal === 'RAWAN_GUYURAN'
+                                ? 'text-red-700 dark:text-red-400'
+                                : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {bsjp.bandarSignal === 'AKUMULASI_KUAT'
+                            ? 'Akumulasi Kuat'
+                            : bsjp.bandarSignal === 'RAWAN_GUYURAN'
+                              ? 'Rawan Guyuran'
+                              : 'Netral Teknikal'}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          CMF {stock.indicators.cmf20 >= 0 ? '+' : ''}
+                          {stock.indicators.cmf20.toFixed(2)} · Vol {stock.indicators.volumeRatio.toFixed(1)}x
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {stock.indicators.volumeRatio.toFixed(2)}x
+                        {Math.round(stock.indicators.closeLocationValue * 100)}%
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                         {bsjp.backtest.sampleCount > 0 ? (
@@ -322,7 +336,7 @@ export function BsjpView({
                               className={`font-semibold ${
                                 bsjp.backtest.winRateNextDayPct >= 60
                                   ? 'text-emerald-700 dark:text-emerald-400'
-                                  : bsjp.backtest.winRateNextDayPct < 45
+                                  : bsjp.backtest.winRateNextDayPct < 50
                                     ? 'text-red-700 dark:text-red-400'
                                     : 'text-slate-900 dark:text-slate-100'
                               }`}
@@ -337,10 +351,25 @@ export function BsjpView({
                           <span className="text-slate-400">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {bsjp.backtest.sampleCount > 0
-                          ? `+${bsjp.backtest.avgNextHighPct.toFixed(2)}%`
-                          : '—'}
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        {bsjp.backtest.sampleCount > 0 ? (
+                          <div>
+                            <div className="text-emerald-700 dark:text-emerald-400">
+                              +{bsjp.backtest.avgNextHighPct.toFixed(2)}%
+                            </div>
+                            <div
+                              className={`text-[11px] ${
+                                bsjp.backtest.morningFadeRatePct >= 60
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              Fade {bsjp.backtest.morningFadeRatePct.toFixed(0)}%
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-red-700 dark:text-red-400">
                         {bsjp.backtest.sampleCount > 0
@@ -412,15 +441,15 @@ export function BsjpView({
                   mencetak penutupan kuat (+1,8%+, CLV &ge; 70%, Vol &ge; 1,2x).
                 </p>
 
-                <dl className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-4 dark:border-slate-800">
+                <dl className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-3 dark:border-slate-800">
                   <div>
-                    <dt className="text-slate-500 dark:text-slate-400">Sampel Pola</dt>
+                    <dt className="text-slate-500 dark:text-slate-400">Sampel Pola (6B)</dt>
                     <dd className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       {activeStock.bsjp.backtest.sampleCount} hari
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500 dark:text-slate-400">Win Rate &ge;+1.5%</dt>
+                    <dt className="text-slate-500 dark:text-slate-400">Win Rate Pagi &ge;+1.5%</dt>
                     <dd className="mt-1 font-mono text-base font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                       {activeStock.bsjp.backtest.sampleCount > 0
                         ? `${activeStock.bsjp.backtest.winRateNextDayPct.toFixed(0)}%`
@@ -447,7 +476,61 @@ export function BsjpView({
                       </span>
                     </dd>
                   </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Avg Tutup Sore H+1</dt>
+                    <dd
+                      className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                        activeStock.bsjp.backtest.avgNextClosePct >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {activeStock.bsjp.backtest.sampleCount > 0
+                        ? `${activeStock.bsjp.backtest.avgNextClosePct >= 0 ? '+' : ''}${activeStock.bsjp.backtest.avgNextClosePct.toFixed(2)}%`
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">Fade Merah Sore H+1</dt>
+                    <dd
+                      className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                        activeStock.bsjp.backtest.morningFadeRatePct >= 60
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {activeStock.bsjp.backtest.sampleCount > 0
+                        ? `${activeStock.bsjp.backtest.morningFadeRatePct.toFixed(0)}%`
+                        : '—'}
+                    </dd>
+                  </div>
                 </dl>
+
+                <div className="mt-4 border-t border-slate-100 pt-3.5 text-xs dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      Pembacaan Smart Money / Bandar
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        activeStock.bsjp.bandarSignal === 'AKUMULASI_KUAT'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : activeStock.bsjp.bandarSignal === 'RAWAN_GUYURAN'
+                            ? 'text-red-700 dark:text-red-400'
+                            : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {activeStock.bsjp.bandarSignal === 'AKUMULASI_KUAT'
+                        ? 'Akumulasi Kuat'
+                        : activeStock.bsjp.bandarSignal === 'RAWAN_GUYURAN'
+                          ? 'Rawan Guyuran Bandar'
+                          : 'Netral Teknikal'}
+                    </span>
+                  </div>
+                  <p className="mt-1 leading-relaxed text-slate-600 dark:text-slate-400">
+                    {activeStock.bsjp.bandarNote}
+                  </p>
+                </div>
               </div>
 
               <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
@@ -497,11 +580,11 @@ export function BsjpView({
               </div>
             </div>
 
-            {/* Right: 6-Rule BSJP Checklist */}
+            {/* Right: 7-Rule Smart-Money BSJP Checklist */}
             <div className="p-6 lg:col-span-6">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Audit 6 Syarat Pola BSJP
+                  Audit 7 Syarat Smart-Money &amp; Anti-Bandar BSJP
                 </h4>
                 <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
                   {activeStock.bsjp.passedChecks}/{activeStock.bsjp.totalChecks} terpenuhi

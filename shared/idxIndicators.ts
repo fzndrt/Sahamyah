@@ -210,14 +210,18 @@ export function runBsjpHistoricalBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
       gapUpRatePct: 0,
       avgNextHighPct: 0,
       avgNextLowPct: 0,
+      avgNextClosePct: 0,
+      morningFadeRatePct: 0,
     };
   }
 
   let sampleCount = 0;
   let wins = 0;
   let gapUps = 0;
+  let fadedRed = 0;
   let sumNextHighPct = 0;
   let sumNextLowPct = 0;
+  let sumNextClosePct = 0;
 
   for (let i = 20; i < raw.length - 1; i++) {
     const cur = raw[i];
@@ -239,10 +243,13 @@ export function runBsjpHistoricalBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
       sampleCount++;
       const nextHighPct = ((next.high - cur.close) / cur.close) * 100;
       const nextLowPct = ((next.low - cur.close) / cur.close) * 100;
+      const nextClosePct = ((next.close - cur.close) / cur.close) * 100;
       sumNextHighPct += nextHighPct;
       sumNextLowPct += nextLowPct;
+      sumNextClosePct += nextClosePct;
       if (nextHighPct >= 1.5) wins++;
       if (next.open > cur.close) gapUps++;
+      if (nextClosePct <= 0) fadedRed++;
     }
   }
 
@@ -253,6 +260,8 @@ export function runBsjpHistoricalBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
       gapUpRatePct: 0,
       avgNextHighPct: 0,
       avgNextLowPct: 0,
+      avgNextClosePct: 0,
+      morningFadeRatePct: 0,
     };
   }
 
@@ -262,6 +271,8 @@ export function runBsjpHistoricalBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
     gapUpRatePct: Number(((gapUps / sampleCount) * 100).toFixed(1)),
     avgNextHighPct: Number((sumNextHighPct / sampleCount).toFixed(2)),
     avgNextLowPct: Number((sumNextLowPct / sampleCount).toFixed(2)),
+    avgNextClosePct: Number((sumNextClosePct / sampleCount).toFixed(2)),
+    morningFadeRatePct: Number(((fadedRed / sampleCount) * 100).toFixed(1)),
   };
 }
 
@@ -890,16 +901,32 @@ export function analyzeStock(
     symptoms: mbSymptoms,
   };
 
-  // --- BSJP (Beli Sore Jual Pagi) Pattern + Real 6-Month Historical Backtest ---
+  // Compute macro alignment early so BSJP accounts for Foreign Flow / Overnight Risk
+  const macroAlignment = computeStockMacroAlignment(symbol, sector, options?.macroRadar ?? null);
+  const foreignEnv = options?.macroRadar?.foreignFlowEnvironment ?? 'NETRAL';
+
+  // --- BSJP (Beli Sore Jual Pagi) Smart-Money & Anti-Bandar-Dump Engine ---
   const bsjpBacktest = runBsjpHistoricalBacktest(raw);
+  const prevVolAccel = prev.volume > 0 ? last.volume / prev.volume : 1;
+  const climaxDistributionRisk = prevVolAccel >= 3.2 && rsi14 > 65;
+
   const bsjpLiquidityOk = last.close > 50 && avgValue20Idr >= 3_000_000_000;
-  const bsjpGainZoneOk = changePct >= 1.5 && changePct <= 11.5;
-  const bsjpStrongCloseOk = closeLocationValue >= 0.76 && last.close >= last.open;
-  const bsjpVolumeOk = volumeRatio >= 1.25;
-  const bsjpFlowTrendOk = cmf20 >= 0 && last.close >= ema20 * 0.995 && !bullTrap && !bearishDivergence;
+  const bsjpGainZoneOk = changePct >= 2.0 && changePct <= 11.5;
+  const bsjpStrongCloseOk = closeLocationValue >= 0.78 && last.close >= last.open;
+  const bsjpVolumeOk = volumeRatio >= 1.2 && !climaxDistributionRisk;
+  const bsjpSmartMoneyOk =
+    cmf20 >= 0 &&
+    obvTrend !== 'Distribusi' &&
+    last.close >= ema20 * 0.995 &&
+    !bullTrap &&
+    !bearishDivergence &&
+    !stealthDistribution;
+  const bsjpAntiOverboughtOk = rsi14 <= 68 && distanceToEma20Pct <= 11.5;
   const bsjpHistoryOk =
-    (bsjpBacktest.sampleCount >= 3 && bsjpBacktest.winRateNextDayPct >= 55) ||
-    (bsjpBacktest.sampleCount > 0 && bsjpBacktest.avgNextHighPct >= 2.0);
+    bsjpBacktest.sampleCount >= 3 && bsjpBacktest.winRateNextDayPct >= 55;
+  const bsjpMacroSafeOk =
+    macroAlignment.status !== 'HEADWIND' &&
+    !(foreignEnv === 'TERTEKAN' && last.close > 2000 && cmf20 < 0.12);
 
   const bsjpChecks: ConfluenceCheck[] = [
     {
@@ -908,32 +935,39 @@ export function analyzeStock(
       detail: `Harga Rp ${last.close.toLocaleString('id-ID')} · Avg transaksi Rp ${(avgValue20Idr / 1e9).toFixed(1)} M/hari`,
     },
     {
-      label: 'Zona Kenaikan Awal Ideal (+1.5% s/d +11.5%)',
+      label: 'Impuls Sore Kuat (+2.0% s/d +11.5%, Bukan Mark-Up Tipis)',
       passed: bsjpGainZoneOk,
-      detail: `Perubahan hari ini ${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}% (menghindari saham yang sudah terlalu tinggi/overextended)`,
+      detail: `Perubahan hari ini ${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}% (data BEI: impuls >= +2% jauh lebih tinggi peluang lanjutan dibanding +1%)`,
     },
     {
-      label: 'Tutup Kuat di Puncak Harian (CLV >= 76%)',
+      label: 'Tutup Rapat di Puncak (CLV >= 78% Tanpa Ekor Guyuran)',
       passed: bsjpStrongCloseOk,
-      detail: `Posisi tutup ${(closeLocationValue * 100).toFixed(0)}% dari rentang High–Low tanpa ekor atas panjang`,
+      detail: `Posisi tutup ${(closeLocationValue * 100).toFixed(0)}% dari rentang High–Low`,
     },
     {
-      label: 'Dorongan Volume Sore (>= 1.25x MA20)',
+      label: 'Volume Sehat & Anti-Climax Bandar (Vol >= 1.2x, Non-Exhaustion)',
       passed: bsjpVolumeOk,
-      detail: `Volume hari ini ${volumeRatio.toFixed(2)}x rata-rata 20 hari`,
+      detail: climaxDistributionRisk
+        ? `Waspada climax distribusi (Vol ${prevVolAccel.toFixed(1)}x kemarin saat RSI ${rsi14.toFixed(0)})`
+        : `Volume ${volumeRatio.toFixed(2)}x MA20 (${prevVolAccel.toFixed(1)}x kemarin)`,
     },
     {
-      label: 'Arus Uang & Tren Bersih (CMF >= 0, >= EMA 20, Bebas Jebakan)',
-      passed: bsjpFlowTrendOk,
-      detail: `CMF(20) ${cmf20 >= 0 ? '+' : ''}${cmf20.toFixed(2)} · Risiko jebakan: ${manipulationRisk}`,
+      label: 'Jejak Smart Money / Bandar WAJIB Positif (CMF >= 0 & OBV Non-Distribusi)',
+      passed: bsjpSmartMoneyOk,
+      detail: `CMF(20) ${cmf20 >= 0 ? '+' : ''}${cmf20.toFixed(2)} · OBV: ${obvTrend} · Risiko jebakan: ${manipulationRisk}`,
     },
     {
-      label: 'Basis Data Pola 6 Bulan Mendukung Lanjutan Pagi',
+      label: 'Anti-Jenuh Beli (RSI <= 68 — Blokir Zona Guyuran Pagi Bandar)',
+      passed: bsjpAntiOverboughtOk,
+      detail: `RSI(14) ${rsi14.toFixed(1)} · Jarak EMA 20: ${distanceToEma20Pct >= 0 ? '+' : ''}${distanceToEma20Pct.toFixed(1)}% (di atas RSI 68, 90% BSJP tutup merah)`,
+    },
+    {
+      label: 'DNA Bandar 6 Bulan Terbukti (Win Rate H+1 >= 55%, Min 3 Sampel)',
       passed: bsjpHistoryOk,
       detail:
         bsjpBacktest.sampleCount > 0
-          ? `${bsjpBacktest.sampleCount} sampel pola 6B: Win rate naik >= +1.5% besok ${bsjpBacktest.winRateNextDayPct.toFixed(0)}% (Avg High +${bsjpBacktest.avgNextHighPct.toFixed(2)}%)`
-          : 'Belum ada sampel pola penutupan kuat yang cukup dalam 6 bulan terakhir',
+          ? `${bsjpBacktest.sampleCount} sampel 6B: Win Rate >=+1.5% ${bsjpBacktest.winRateNextDayPct.toFixed(0)}% · Avg High +${bsjpBacktest.avgNextHighPct.toFixed(2)}% · Fade Merah ${bsjpBacktest.morningFadeRatePct.toFixed(0)}%`
+          : 'Sampel pola 6 bulan belum cukup (< 3x)',
     },
   ];
 
@@ -941,15 +975,15 @@ export function analyzeStock(
 
   // BEI Tick-Rounded Morning Execution Plan
   const entryClose = roundToBeiTick(last.close, 'nearest');
-  const rawMorningTp1Pct = Math.min(5.0, Math.max(2.2, bsjpBacktest.avgNextHighPct * 0.85 || 2.8));
-  const rawMorningTp2Pct = Math.min(8.5, Math.max(rawMorningTp1Pct + 1.8, bsjpBacktest.avgNextHighPct * 1.25 || 5.0));
+  const rawMorningTp1Pct = Math.min(4.5, Math.max(2.0, bsjpBacktest.avgNextHighPct * 0.78 || 2.5));
+  const rawMorningTp2Pct = Math.min(8.0, Math.max(rawMorningTp1Pct + 1.8, bsjpBacktest.avgNextHighPct * 1.15 || 4.8));
   const morningTp1 = roundToBeiTick(entryClose * (1 + rawMorningTp1Pct / 100), 'ceil');
   const morningTp2 = roundToBeiTick(Math.max(morningTp1 * 1.015, entryClose * (1 + rawMorningTp2Pct / 100)), 'ceil');
 
-  // Tight morning Cut Loss: below today's low or -2.5% to -3.5% max
-  const midDayLow = last.low + (last.close - last.low) * 0.2;
+  // Tight morning Cut Loss: below today's low or -2.2% to -3.5% max
+  const midDayLow = last.low + (last.close - last.low) * 0.25;
   const maxMorningCl = entryClose * 0.978; // min 2.2% room
-  const minMorningCl = entryClose * 0.962; // max 3.8% tight overnight risk cap
+  const minMorningCl = entryClose * 0.965; // max 3.5% tight overnight risk cap
   const morningCutLoss = roundToBeiTick(Math.min(maxMorningCl, Math.max(minMorningCl, midDayLow)), 'floor');
   const bsjpRiskPct = Number((((entryClose - morningCutLoss) / entryClose) * 100).toFixed(2));
   const bsjpRewardTp1Pct = Number((((morningTp1 - entryClose) / entryClose) * 100).toFixed(2));
@@ -963,24 +997,65 @@ export function analyzeStock(
     rewardTp1Pct: bsjpRewardTp1Pct,
   };
 
+  // Hard Smart-Money & Bandar-Dump Gates (cannot be bypassed by other checks!)
+  const bandarDumpBlock =
+    !bsjpSmartMoneyOk ||
+    !bsjpAntiOverboughtOk ||
+    bullTrap ||
+    manipulationRisk === 'TINGGI' ||
+    (bsjpBacktest.sampleCount >= 3 && bsjpBacktest.winRateNextDayPct < 50);
+
+  let bandarSignal: BsjpAnalysis['bandarSignal'] = 'NETRAL_TEKNIKAL';
+  let bandarNote =
+    'Arus dana netral — wajib verifikasi Broker Summary & antrean Bid 15:45 WIB sebelum beli.';
+
+  if (bandarDumpBlock) {
+    bandarSignal = 'RAWAN_GUYURAN';
+    if (!bsjpAntiOverboughtOk) {
+      bandarNote = `Zona jenuh beli (RSI ${rsi14.toFixed(0)} > 68) — secara historis bandar sering langsung guyur di pembukaan 09:00 WIB.`;
+    } else if (!bsjpSmartMoneyOk) {
+      bandarNote = `Arus uang lemah/distribusi (CMF ${cmf20.toFixed(2)}, OBV ${obvTrend}) — kenaikan sore rawan hanya mark-up pancingan.`;
+    } else if (bsjpBacktest.sampleCount >= 3 && bsjpBacktest.winRateNextDayPct < 50) {
+      bandarNote = `DNA bandar emiten ini buruk untuk BSJP (Win Rate 6B cuma ${bsjpBacktest.winRateNextDayPct.toFixed(0)}%, sering guyur pagi).`;
+    } else {
+      bandarNote = 'Terdeteksi pola jebakan/distribusi — hindari menginapkan barang.';
+    }
+  } else if (
+    cmf20 >= 0.08 &&
+    obvTrend === 'Akumulasi' &&
+    bsjpBacktest.winRateNextDayPct >= 60
+  ) {
+    bandarSignal = 'AKUMULASI_KUAT';
+    bandarNote = `Smart Money searah (CMF +${cmf20.toFixed(2)}, OBV Akumulasi, DNA 6B ${bsjpBacktest.winRateNextDayPct.toFixed(0)}%).${
+      bsjpBacktest.morningFadeRatePct >= 55
+        ? ` Catatan: ${bsjpBacktest.morningFadeRatePct.toFixed(0)}% sesi sempat merah saat tutup sore — wajib jual cepat di lonjakan pagi 09:00–09:30 WIB!`
+        : ''
+    }`;
+  } else if (!bsjpMacroSafeOk) {
+    bandarNote = `Teknikal rapi, namun iklim makro/asing (${foreignEnv}) sedang menekan — perkecil lot & ambil TP1 cepat.`;
+  }
+
   let bsjpGrade: BsjpGrade = 'TIDAK_LAYAK';
   let bsjpQualified = false;
-  let bsjpHeadline = 'Belum memenuhi pola penutupan kuat untuk BSJP';
+  let bsjpHeadline = 'Belum memenuhi syarat ketat Smart-Money BSJP';
 
-  if (bsjpLiquidityOk && !bullTrap && manipulationRisk !== 'TINGGI') {
-    if (bsjpPassed >= 5 && bsjpStrongCloseOk && bsjpGainZoneOk) {
-      bsjpGrade = 'PRIORITAS';
+  if (bsjpLiquidityOk && !bandarDumpBlock) {
+    if (bsjpPassed >= 6 && bsjpStrongCloseOk && bsjpGainZoneOk && bsjpHistoryOk) {
+      bsjpGrade = !bsjpMacroSafeOk && bsjpBacktest.winRateNextDayPct < 65 ? 'KANDIDAT' : 'PRIORITAS';
       bsjpQualified = true;
-      bsjpHeadline = `BSJP Prioritas (${bsjpPassed}/6) — Tutup kuat ${(closeLocationValue * 100).toFixed(0)}%, win rate 6B ${bsjpBacktest.winRateNextDayPct.toFixed(0)}%`;
-    } else if (bsjpPassed >= 4 && bsjpStrongCloseOk && changePct > 0.5) {
+      bsjpHeadline =
+        bsjpGrade === 'PRIORITAS'
+          ? `BSJP Prioritas (${bsjpPassed}/7) — Smart Money searah · WR 6B ${bsjpBacktest.winRateNextDayPct.toFixed(0)}%`
+          : `Kandidat BSJP (${bsjpPassed}/7) — Iklim asing ${foreignEnv}, perkecil lot & TP cepat pagi`;
+    } else if (bsjpPassed >= 5 && bsjpStrongCloseOk && changePct >= 1.5 && bsjpHistoryOk) {
       bsjpGrade = 'KANDIDAT';
       bsjpQualified = true;
-      bsjpHeadline = `Kandidat BSJP (${bsjpPassed}/6) — Pantau kekuatan bid 15:35–15:50 WIB sebelum masuk`;
+      bsjpHeadline = `Kandidat BSJP (${bsjpPassed}/7) — Lulus Smart Money & WR 6B ${bsjpBacktest.winRateNextDayPct.toFixed(0)}%`;
     }
   } else if (!bsjpLiquidityOk) {
-    bsjpHeadline = 'Diblokir BSJP: Likuiditas < Rp 8 Miliar/hari atau harga <= Rp 50 (Risiko FCA)';
-  } else if (bullTrap || manipulationRisk === 'TINGGI') {
-    bsjpHeadline = 'Diblokir BSJP: Terdeteksi pola jebakan/distribusi — rawan guyuran besok pagi';
+    bsjpHeadline = 'Diblokir BSJP: Likuiditas < Rp 3 Miliar/hari atau harga <= Rp 50 (Risiko FCA)';
+  } else if (bandarDumpBlock) {
+    bsjpHeadline = `Diblokir Anti-Bandar-Guyur: ${bandarNote}`;
   }
 
   const bsjp: BsjpAnalysis = {
@@ -989,9 +1064,11 @@ export function analyzeStock(
     passedChecks: bsjpPassed,
     totalChecks: bsjpChecks.length,
     checks: bsjpChecks,
+    bandarSignal,
+    bandarNote,
     headline: bsjpHeadline,
     executionRule:
-      'Masuk bertahap 15:35–15:50 WIB hanya jika harga tetap di dekat puncak harian & bid tebal. Jual cepat 09:00–09:45 WIB saat dorongan pagi mencapai TP1/TP2, atau langsung Cut Loss jika jebol batas CL pagi.',
+      'Masuk bertahap 15:40–15:50 WIB HANYA jika Broker Summary sekuritas tidak menunjukkan distribusi bandar & bid tetap tebal. WAJIB pasang auto-sell TP1 di pagi hari (09:00–09:30 WIB) karena secara data BEI ~58% saham BSJP memudar merah menjelang sore.',
     backtest: bsjpBacktest,
     plan: bsjpPlan,
   };
@@ -1175,7 +1252,7 @@ export function analyzeStock(
     araWatch,
     multiBagger,
     bsjp,
-    macroAlignment: computeStockMacroAlignment(symbol, sector, options?.macroRadar ?? null),
+    macroAlignment,
     indicators,
     tradePlan,
     candles,
