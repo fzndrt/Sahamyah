@@ -210,7 +210,21 @@ export function IpoRadarView() {
 
   const telegramPreviewText = useMemo(() => {
     if (!autoRadar) return '';
-    const lines: string[] = ['RADAR IPO OTOMATIS (TANPA INPUT MANUAL):'];
+    const lines: string[] = ['RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:'];
+    if (autoRadar.exitAlerts && autoRadar.exitAlerts.length > 0) {
+      lines.push('ALERT KELUAR IPO (DETEKSI DINI BANDAR / DANA BESAR KELUAR):');
+      autoRadar.exitAlerts.slice(0, 5).forEach((item) => {
+        const tag =
+          item.exitAlert?.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
+        lines.push(
+          `- [IPO ${tag} H+${item.tradingDaysSinceIpo ?? 1}] ${item.symbol} (${
+            item.livePrice ? formatRp(item.livePrice) : '—'
+          }) | Trailing Stop ${
+            item.exitAlert ? formatRp(item.exitAlert.trailingStopPrice) : '—'
+          } | ${item.exitAlert?.triggers[0] || item.autoVerdictLabel}`
+        );
+      });
+    }
     if (autoRadar.activeNewListings.length > 0) {
       autoRadar.activeNewListings.slice(0, 4).forEach((item) => {
         lines.push(item.telegramLine);
@@ -233,13 +247,31 @@ export function IpoRadarView() {
       <div className="grid grid-cols-1 divide-y divide-slate-200 border border-slate-200 bg-white sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
         <div className="p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Alert Keluar IPO (Bandar/Dana Besar)
+          </div>
+          <div
+            className={`mt-1.5 font-mono text-2xl font-semibold tabular-nums ${
+              (autoRadar?.exitAlerts?.length ?? 0) > 0
+                ? 'text-red-700 dark:text-red-400'
+                : 'text-emerald-700 dark:text-emerald-400'
+            }`}
+          >
+            {autoRadar?.exitAlerts?.length ?? 0} alarm
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Pantau ARA bongkar, lonjakan volume &amp; jebol Low
+          </div>
+        </div>
+
+        <div className="p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Baru Melantai (H+1 s/d H+15)
           </div>
           <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
             {autoRadar?.activeNewListings.length ?? 0} emiten
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Keputusan otomatis Hold vs Jual Hari-1
+            Keputusan otomatis Hold vs Jual Hari-1 s/d H+15
           </div>
         </div>
 
@@ -252,18 +284,6 @@ export function IpoRadarView() {
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Terdeteksi otomatis dari berita pasar modal ID
-          </div>
-        </div>
-
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Pasca-IPO Terbaru BEI
-          </div>
-          <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-            {autoRadar?.recentListings.length ?? 0} emiten
-          </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Audit live bursa termasuk RLCO &amp; EMMI
           </div>
         </div>
 
@@ -324,6 +344,118 @@ export function IpoRadarView() {
           </div>
         ) : autoRadar ? (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {/* 1.0: IPO Exit Alert (Early Big-Money / Bandar Dumping Detection) */}
+            <div className="p-6">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <ShieldAlert className="h-4 w-4 text-red-600 dark:text-red-400" />
+                  Alert Keluar IPO — Deteksi Dini Guyuran Bandar / Dana Besar (H+1 s/d H+90)
+                </h3>
+                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                  {autoRadar.exitAlerts?.length ?? 0} alarm aktif
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Alarm otomatis menyala ke Telegram bila saham IPO mengalami{' '}
+                <strong className="text-slate-700 dark:text-slate-300">ARA bongkar</strong>,{' '}
+                <strong className="text-slate-700 dark:text-slate-300">
+                  turnover float meledak &ge;20%
+                </strong>
+                ,{' '}
+                <strong className="text-slate-700 dark:text-slate-300">
+                  lonjakan volume distribusi &ge;2,2x
+                </strong>
+                , atau{' '}
+                <strong className="text-slate-700 dark:text-slate-300">
+                  jebol Low kemarin / turun &ge;10% dari ATH
+                </strong>
+                . Karena feed bursa publik tidak menampilkan kode broker &amp; foreign net sell
+                menit-per-menit, tetap konfirmasi Broker Summary (Underwriter/AK/BK/YP) di sekuritas
+                saat alarm berbunyi.
+              </p>
+
+              {!autoRadar.exitAlerts || autoRadar.exitAlerts.length === 0 ? (
+                <p className="mt-2.5 text-xs text-emerald-700 dark:text-emerald-400">
+                  Belum ada emiten IPO aktif (H+1 s/d H+90) yang memicu alarm keluar darurat saat ini.
+                </p>
+              ) : (
+                <div className="mt-3 divide-y divide-slate-200 border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                  {autoRadar.exitAlerts.map((item) => {
+                    const alert = item.exitAlert;
+                    const isEmergency = alert?.urgency === 'KELUAR_DARURAT';
+                    return (
+                      <div
+                        key={`exit-${item.symbol}`}
+                        className="flex flex-col gap-3 p-4 lg:flex-row lg:items-start lg:justify-between"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {item.symbol}
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              H+{item.tradingDaysSinceIpo ?? 1}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                              ·
+                            </span>
+                            <span
+                              className={`font-bold ${
+                                isEmergency
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {isEmergency ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI'}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                              ·
+                            </span>
+                            <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
+                              Trailing Stop:{' '}
+                              <strong className="text-red-700 dark:text-red-400">
+                                {alert ? formatRp(alert.trailingStopPrice) : '—'}
+                              </strong>
+                            </span>
+                          </div>
+                          {alert && (
+                            <ul className="space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
+                              {alert.triggers.slice(0, 2).map((t, idx) => (
+                                <li key={idx}>• {t}</li>
+                              ))}
+                            </ul>
+                          )}
+                          <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                            Aksi: {alert?.actionPlan}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-4">
+                          <div className="text-right font-mono tabular-nums">
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {item.livePrice ? formatRp(item.livePrice) : '—'}
+                            </div>
+                            <div className="text-[11px] text-red-700 dark:text-red-400">
+                              {item.drawdownFromAthPct !== null
+                                ? `Dari ATH: ${item.drawdownFromAthPct.toFixed(1)}%`
+                                : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => inspectDiscoveredStock(item)}
+                            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                          >
+                            Audit Detail
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* 1A: Active New Listings (Day 1..15) */}
             <div className="p-6">
               <div className="flex items-center justify-between gap-2">
@@ -698,15 +830,41 @@ export function IpoRadarView() {
               </div>
             </div>
 
-            <div className="flex items-start gap-2.5 border-b border-slate-200 bg-slate-50/70 px-6 py-3.5 text-xs dark:border-slate-800 dark:bg-slate-950/40">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 dark:text-slate-400" />
-              <div>
-                <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  {report.symbol} ({report.name}) — {report.currentPhaseTitle}
+            <div className="space-y-2 border-b border-slate-200 bg-slate-50/70 px-6 py-4 text-xs dark:border-slate-800 dark:bg-slate-950/40">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    report.exitAlert.urgency === 'KELUAR_DARURAT'
+                      ? 'text-red-600 dark:text-red-400'
+                      : report.exitAlert.urgency === 'WASPADA_DISTRIBUSI'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {report.symbol} ({report.name}) — {report.exitAlert.headline}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
+                      Batas Trailing Stop:{' '}
+                      <strong className="text-red-700 dark:text-red-400">
+                        {formatRp(report.exitAlert.trailingStopPrice)}
+                      </strong>
+                    </span>
+                  </div>
+                  <ul className="mt-1 space-y-0.5 text-slate-600 dark:text-slate-400">
+                    {report.exitAlert.triggers.map((t, i) => (
+                      <li key={i}>• {t}</li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 font-medium text-slate-800 dark:text-slate-200">
+                    Rencana Aksi: {report.exitAlert.actionPlan}
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    {report.exitAlert.brokerCheckReminder}
+                  </p>
                 </div>
-                <p className="mt-0.5 leading-relaxed text-slate-600 dark:text-slate-400">
-                  {report.currentPhaseNote}
-                </p>
               </div>
             </div>
 

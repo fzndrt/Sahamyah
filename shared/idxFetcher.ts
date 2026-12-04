@@ -639,8 +639,9 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
 
   if (report.bsjpCandidates.length > 0) {
     lines.push('');
-    lines.push(`KANDIDAT BSJP SMART-MONEY (Beli 15:40-15:50 / Jual Pagi 09:00-09:30 WIB):`);
-    report.bsjpCandidates.slice(0, 5).forEach((item) => {
+    lines.push(`KANDIDAT DUAL BSJP (MOMENTUM & REBOUND IHSG MERAH — Beli 15:40-15:50 WIB):`);
+    report.bsjpCandidates.slice(0, 6).forEach((item) => {
+      const modeText = item.mode === 'REBOUND_PULLBACK' ? 'REBOUND MERAH' : 'MOMENTUM';
       const bandarText =
         item.bandarSignal === 'AKUMULASI_KUAT'
           ? 'Akumulasi Kuat'
@@ -648,10 +649,10 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
             ? 'Netral'
             : 'Rawan Guyuran';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.grade} | ${bandarText}] · WR 6B ${item.winRateNextDayPct.toFixed(0)}% (${item.sampleCount}x) · Fade Sore ${item.morningFadeRatePct.toFixed(0)}% | TP Pagi ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${modeText} | ${item.grade} | ${bandarText}] · WR 6B ${item.winRateNextDayPct.toFixed(0)}% (${item.sampleCount}x) · Fade Sore ${item.morningFadeRatePct.toFixed(0)}% | TP1 ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
       );
     });
-    lines.push('  Catatan: Wajib cek Broker Summary (YP/AK/BK/MG) di sekuritas jam 15:45 WIB sebelum beli & jual di lonjakan pagi.');
+    lines.push('  Catatan: Momentum TP pagi 09:00-09:30 WIB; Rebound Merah target pantulan 09:00-11:30 WIB. Cek Broker Summary (YP/AK/BK/MG) jam 15:45 WIB.');
   }
 
   if (report.dayTradeCandidates && report.dayTradeCandidates.length > 0) {
@@ -715,7 +716,19 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
 
   if (report.ipoRadar) {
     lines.push('');
-    lines.push('RADAR IPO OTOMATIS (TANPA INPUT MANUAL):');
+    lines.push('RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:');
+    if (report.ipoRadar.exitAlerts && report.ipoRadar.exitAlerts.length > 0) {
+      lines.push('ALERT KELUAR IPO (DETEKSI DINI BANDAR / DANA BESAR KELUAR):');
+      report.ipoRadar.exitAlerts.slice(0, 5).forEach((item) => {
+        const tag = item.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
+        lines.push(
+          `- [IPO ${tag} H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}) | Trailing Stop ${formatRupiah(item.trailingStopPrice)} | ${item.triggers[0] || item.headline}`
+        );
+      });
+      lines.push(
+        '  Wajib cek Broker Summary Underwriter & Foreign Net Sell di sekuritas — jangan tunggu ARB jika bid mulai menipis.'
+      );
+    }
     if (report.ipoRadar.activeNewListings.length > 0) {
       report.ipoRadar.activeNewListings.slice(0, 4).forEach((item) => {
         lines.push(
@@ -856,6 +869,7 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
       symbol: s.symbol,
       lastClose: s.lastClose,
       changePct: s.changePct,
+      mode: s.bsjp.mode,
       grade: s.bsjp.grade,
       clvPct: Math.round(s.indicators.closeLocationValue * 100),
       winRateNextDayPct: s.bsjp.backtest.winRateNextDayPct,
@@ -987,6 +1001,16 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
     exitAlerts,
     ipoRadar: ipoDiscovery
       ? {
+          exitAlerts: (ipoDiscovery.exitAlerts ?? []).map((i) => ({
+            symbol: i.symbol,
+            name: i.name,
+            tradingDay: i.tradingDaysSinceIpo ?? 1,
+            livePrice: i.livePrice ?? 0,
+            urgency: i.exitAlert?.urgency ?? 'WASPADA_DISTRIBUSI',
+            headline: i.exitAlert?.headline ?? i.autoVerdictLabel,
+            trailingStopPrice: i.exitAlert?.trailingStopPrice ?? i.livePrice ?? 0,
+            triggers: i.exitAlert?.triggers ?? [],
+          })),
           activeNewListings: ipoDiscovery.activeNewListings.map((i) => ({
             symbol: i.symbol,
             name: i.name,

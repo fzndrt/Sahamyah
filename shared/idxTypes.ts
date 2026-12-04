@@ -133,9 +133,12 @@ export interface BsjpPlan {
   rewardTp1Pct: number;
 }
 
+export type BsjpMode = 'MOMENTUM' | 'REBOUND_PULLBACK' | 'TIDAK_LAYAK';
+
 export interface BsjpAnalysis {
   qualified: boolean;
   grade: BsjpGrade;
+  mode: BsjpMode;
   passedChecks: number;
   totalChecks: number;
   checks: ConfluenceCheck[];
@@ -363,6 +366,7 @@ export interface CronScanReport {
     lastClose: number;
     changePct: number;
     grade: BsjpGrade;
+    mode?: BsjpMode;
     clvPct: number;
     winRateNextDayPct: number;
     avgNextHighPct: number;
@@ -437,6 +441,16 @@ export interface CronScanReport {
     message?: string;
   };
   ipoRadar?: {
+    exitAlerts: Array<{
+      symbol: string;
+      name: string;
+      tradingDay: number;
+      livePrice: number;
+      urgency: IpoExitUrgency;
+      headline: string;
+      trailingStopPrice: number;
+      triggers: string[];
+    }>;
     activeNewListings: Array<{
       symbol: string;
       name: string;
@@ -525,6 +539,18 @@ export interface IpoDay1Evaluation {
   checks: IpoAuditCheck[];
 }
 
+export type IpoExitUrgency = 'KELUAR_DARURAT' | 'WASPADA_DISTRIBUSI' | 'AMAN_TAHAN';
+
+export interface IpoExitAlert {
+  urgency: IpoExitUrgency;
+  dangerScore: number;
+  headline: string;
+  actionPlan: string;
+  trailingStopPrice: number;
+  triggers: string[];
+  brokerCheckReminder: string;
+}
+
 export interface IpoHistoricalReport {
   symbol: string;
   name: string;
@@ -548,6 +574,7 @@ export interface IpoHistoricalReport {
   currentPhaseVerdict: IpoDecisionVerdict;
   currentPhaseTitle: string;
   currentPhaseNote: string;
+  exitAlert: IpoExitAlert;
   firstCrackDay: {
     dayNumber: number;
     date: string;
@@ -592,6 +619,7 @@ export interface AutoDiscoveredIpoItem {
   lockedAraStreak: number | null;
   athPrice: number | null;
   drawdownFromAthPct: number | null;
+  exitAlert: IpoExitAlert | null;
   autoVerdict: AutoIpoVerdict;
   autoVerdictLabel: string;
   autoDecisionSummary: string;
@@ -602,6 +630,7 @@ export interface AutoIpoRadarResponse {
   scannedAt: string;
   provider: string;
   stale: boolean;
+  exitAlerts: AutoDiscoveredIpoItem[];
   activeNewListings: AutoDiscoveredIpoItem[];
   upcomingIpos: AutoDiscoveredIpoItem[];
   recentListings: AutoDiscoveredIpoItem[];

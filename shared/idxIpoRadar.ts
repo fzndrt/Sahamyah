@@ -481,6 +481,7 @@ function buildUpcomingDecision(c: CandidateIpoMeta): AutoDiscoveredIpoItem {
     lockedAraStreak: null,
     athPrice: null,
     drawdownFromAthPct: null,
+    exitAlert: null,
     autoVerdict,
     autoVerdictLabel,
     autoDecisionSummary,
@@ -519,7 +520,8 @@ function buildListedAutoDecision(
     ? 'SEDANG_IPO_HARI_AWAL'
     : 'PASCA_IPO_TERBARU';
 
-  const activeVerdict = isEarlyListing ? hist.day1Evaluation.verdict : hist.currentPhaseVerdict;
+  // Always use currentPhaseVerdict so H+2..H+15 immediately catches live ARA cracks / bandar dumping!
+  const activeVerdict = hist.currentPhaseVerdict;
   const day1Rec = hist.history[0];
   const day1Turnover = day1Rec?.turnoverOfIpoPct ?? null;
 
@@ -527,27 +529,35 @@ function buildListedAutoDecision(
   let autoDecisionSummary = '';
 
   if (isEarlyListing) {
-    if (activeVerdict === 'HOLD_MULTI_ARA') {
+    if (hist.exitAlert.urgency === 'KELUAR_DARURAT') {
+      autoVerdictLabel = 'ALERT KELUAR DARURAT — Bandar/Dana Besar Distribusi';
+      autoDecisionSummary = `Hari ke-${hist.tradingDaysSinceIpo} di Rp ${hist.currentPrice.toLocaleString('id-ID')} (${hist.gainFromIpoPct >= 0 ? '+' : ''}${hist.gainFromIpoPct.toFixed(1)}% dari IPO). ${hist.exitAlert.triggers[0] || ''} ${hist.exitAlert.actionPlan}`.trim();
+    } else if (activeVerdict === 'HOLD_MULTI_ARA') {
       autoVerdictLabel = 'TAHAN (HOLD) — Pola Multi-ARA RLCO';
       autoDecisionSummary = `Hari ke-${hist.tradingDaysSinceIpo} di Rp ${hist.currentPrice.toLocaleString('id-ID')} (${hist.gainFromIpoPct >= 0 ? '+' : ''}${hist.gainFromIpoPct.toFixed(1)}% dari IPO). Terkunci ARA ${hist.lockedAraStreakFromDay1} sesi${day1Turnover !== null ? ` (Turnover H1 ${day1Turnover.toFixed(2)}%)` : ''}. Pertahankan posisi & jangan jual dulu sampai muncul ARA bongkar bervolume besar.`;
     } else if (activeVerdict === 'HOLD_KETAT_TRAILING') {
-      autoVerdictLabel = 'TAHAN KETAT / TP BERTAHAP';
-      autoDecisionSummary = `Hari ke-${hist.tradingDaysSinceIpo} di Rp ${hist.currentPrice.toLocaleString('id-ID')}. ARA sempat goyang — amankan profit sebagian (30–50%) dan pasang trailing ketat di bawah Low sesi terakhir.`;
+      autoVerdictLabel =
+        hist.exitAlert.urgency === 'WASPADA_DISTRIBUSI'
+          ? 'WASPADA DISTRIBUSI — TP Bertahap & Trailing'
+          : 'TAHAN KETAT / TP BERTAHAP';
+      autoDecisionSummary = `Hari ke-${hist.tradingDaysSinceIpo} di Rp ${hist.currentPrice.toLocaleString('id-ID')}. ${hist.exitAlert.triggers[0] || 'ARA sempat goyang'} Pasang Trailing Stop Rp ${hist.exitAlert.trailingStopPrice.toLocaleString('id-ID')}.`;
     } else {
       autoVerdictLabel = 'JUAL CEPAT (EXIT) — Pola Bongkar EMMI';
-      autoDecisionSummary = `Hari ke-${hist.tradingDaysSinceIpo} di Rp ${hist.currentPrice.toLocaleString('id-ID')}. ARA gagal terkunci atau distribusi tinggi${day1Turnover !== null ? ` (Turnover H1 ${day1Turnover.toFixed(1)}%)` : ''}. Jual cepat setelah ARA pertama & JANGAN beli tambah.`;
+      autoDecisionSummary = `Hari ke-${hist.tradingDaysSinceIpo} di Rp ${hist.currentPrice.toLocaleString('id-ID')}. ARA gagal terkunci atau distribusi tinggi${day1Turnover !== null ? ` (Turnover H1 ${day1Turnover.toFixed(1)}%)` : ''}. Jual cepat & JANGAN beli tambah.`;
     }
   } else {
     autoVerdictLabel =
-      hist.day1Evaluation.verdict === 'HOLD_MULTI_ARA'
-        ? `H1: TAHAN RLCO · Kini ${hist.drawdownFromAthPct.toFixed(0)}% dari ATH`
-        : `H1: JUAL CEPAT EMMI · Kini ${hist.drawdownFromAthPct.toFixed(0)}% dari ATH`;
+      hist.exitAlert.urgency === 'KELUAR_DARURAT'
+        ? `ALERT KELUAR · Turun ${Math.abs(hist.drawdownFromAthPct).toFixed(0)}% dari ATH`
+        : hist.day1Evaluation.verdict === 'HOLD_MULTI_ARA'
+          ? `H1: TAHAN RLCO · Kini ${hist.drawdownFromAthPct.toFixed(0)}% dari ATH`
+          : `H1: JUAL CEPAT EMMI · Kini ${hist.drawdownFromAthPct.toFixed(0)}% dari ATH`;
     autoDecisionSummary = `Listing ${hist.listingDate} (IPO Rp ${hist.ipoPrice.toLocaleString('id-ID')} → ATH Rp ${hist.athPrice.toLocaleString('id-ID')} / +${hist.gainToAthPct.toFixed(0)}%, kini Rp ${hist.currentPrice.toLocaleString('id-ID')}). ${hist.currentPhaseNote}`;
   }
 
   const telegramLine = isEarlyListing
     ? `- [BARU IPO H+${hist.tradingDaysSinceIpo}] ${c.symbol} Rp ${hist.currentPrice.toLocaleString('id-ID')} (${hist.gainFromIpoPct >= 0 ? '+' : ''}${hist.gainFromIpoPct.toFixed(1)}%) | ${autoVerdictLabel}${day1Turnover !== null ? ` | Turnover H1 ${day1Turnover.toFixed(1)}%` : ''}`
-    : `- [PASCA IPO] ${c.symbol} Rp ${hist.currentPrice.toLocaleString('id-ID')} (ATH Rp ${hist.athPrice.toLocaleString('id-ID')}) | ${autoVerdictLabel}`;
+    : `- [PASCA IPO H+${hist.tradingDaysSinceIpo}] ${c.symbol} Rp ${hist.currentPrice.toLocaleString('id-ID')} (ATH Rp ${hist.athPrice.toLocaleString('id-ID')}) | ${autoVerdictLabel}`;
 
   return {
     symbol: c.symbol,
@@ -577,6 +587,7 @@ function buildListedAutoDecision(
     lockedAraStreak: hist.lockedAraStreakFromDay1,
     athPrice: hist.athPrice,
     drawdownFromAthPct: hist.drawdownFromAthPct,
+    exitAlert: hist.exitAlert,
     autoVerdict: activeVerdict,
     autoVerdictLabel,
     autoDecisionSummary,
@@ -691,6 +702,7 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
       }))
     );
 
+    const exitAlerts: AutoDiscoveredIpoItem[] = [];
     const activeNewListings: AutoDiscoveredIpoItem[] = [];
     const upcomingIpos: AutoDiscoveredIpoItem[] = [];
     const recentListings: AutoDiscoveredIpoItem[] = [];
@@ -703,6 +715,14 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
           activeNewListings.push(item);
         } else {
           recentListings.push(item);
+        }
+        // Surface early exit alert for any IPO within its first 90 trading sessions (covers RLCO-style multi-ARA peaks too)
+        if (
+          item.exitAlert &&
+          item.exitAlert.urgency !== 'AMAN_TAHAN' &&
+          (item.tradingDaysSinceIpo ?? 999) <= 90
+        ) {
+          exitAlerts.push(item);
         }
       } else {
         // Only keep upcoming IPOs that have at least price/shares/value or >= 2 recent news mentions
@@ -717,6 +737,13 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
       }
     }
 
+    exitAlerts.sort((a, b) => {
+      const urgRank = (u?: string) =>
+        u === 'KELUAR_DARURAT' ? 3 : u === 'WASPADA_DISTRIBUSI' ? 2 : 1;
+      const diff = urgRank(b.exitAlert?.urgency) - urgRank(a.exitAlert?.urgency);
+      if (diff !== 0) return diff;
+      return (a.tradingDaysSinceIpo ?? 99) - (b.tradingDaysSinceIpo ?? 99);
+    });
     activeNewListings.sort((a, b) => (a.tradingDaysSinceIpo ?? 99) - (b.tradingDaysSinceIpo ?? 99));
     upcomingIpos.sort((a, b) => {
       if (a.hasDelayOrCancelWarning !== b.hasDelayOrCancelWarning) {
@@ -730,6 +757,7 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
       scannedAt: new Date().toISOString(),
       provider: 'Auto-Radar Berita e-IPO ID + Yahoo Finance Live (.JK)',
       stale: false,
+      exitAlerts,
       activeNewListings,
       upcomingIpos,
       recentListings,
@@ -753,6 +781,7 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
       scannedAt: new Date().toISOString(),
       provider: 'Fallback Aman Auto-Radar IPO',
       stale: true,
+      exitAlerts: [],
       activeNewListings: [],
       upcomingIpos: [],
       recentListings: [],

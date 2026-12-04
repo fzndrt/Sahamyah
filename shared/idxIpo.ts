@@ -6,6 +6,8 @@ import type {
   IpoDayRecord,
   IpoDayState,
   IpoDecisionVerdict,
+  IpoExitAlert,
+  IpoExitUrgency,
   IpoHistoricalReport,
 } from './idxTypes.ts';
 import { getBeiAraLimitPct, roundToBeiTick } from './idxUniverse.ts';
@@ -389,6 +391,165 @@ export function analyzeHistoricalIpo(
     athPrice > 0 ? Number((((currentPrice - athPrice) / athPrice) * 100).toFixed(2)) : 0;
 
   const latestDay = fullHistory[fullHistory.length - 1];
+  const prevDay = fullHistory.length >= 2 ? fullHistory[fullHistory.length - 2] : null;
+  const recentActiveDays = fullHistory
+    .slice(Math.max(0, fullHistory.length - 6), Math.max(0, fullHistory.length - 1))
+    .filter((d) => d.volume > 0);
+  const avgPrevVol5 =
+    recentActiveDays.length > 0
+      ? recentActiveDays.reduce((sum, d) => sum + d.volume, 0) / recentActiveDays.length
+      : 0;
+  const volRatioPrev5 = avgPrevVol5 > 0 ? latestDay.volume / avgPrevVol5 : 1;
+
+  // Short-term EMA5 for fast IPO trailing stop
+  const last5Closes = fullHistory.slice(-5).map((d) => d.close);
+  const ema5Approx =
+    last5Closes.length > 0
+      ? last5Closes.reduce((sum, v) => sum + v, 0) / last5Closes.length
+      : currentPrice;
+
+  const latestRange = latestDay.high - latestDay.low;
+  const latestClvPct =
+    latestRange > 0 ? ((latestDay.close - latestDay.low) / latestRange) * 100 : 100;
+
+  // Build Early IPO Exit Alert (detecting big-money / bandar dumping before a -30% crash)
+  const triggers: string[] = [];
+  let dangerScore = 0;
+
+  const isCleanLockedAra =
+    latestDay.dayState === 'LOCKED_ARA' &&
+    (latestDay.turnoverOfIpoPct === null || latestDay.turnoverOfIpoPct < 10);
+
+  if (!isCleanLockedAra) {
+    if (latestDay.dayState === 'LOCKED_ARB') {
+      dangerScore += 3;
+      triggers.push(
+        `Terkunci ARB (${latestDay.changePctFromPrev.toFixed(1)}%) — panik jual & antrean beli kosong.`
+      );
+    } else if (latestDay.dayState === 'CRACKED_ARA') {
+      dangerScore += 3;
+      triggers.push(
+        `ARA BONGKAR di Rp ${latestDay.high.toLocaleString('id-ID')} → tutup Rp ${latestDay.close.toLocaleString('id-ID')} (jejak guyuran bandar di pucuk).`
+      );
+    }
+
+    if (latestDay.turnoverOfIpoPct !== null) {
+      if (latestDay.turnoverOfIpoPct >= 20) {
+        dangerScore += 2;
+        triggers.push(
+          `Turnover float IPO meledak ${latestDay.turnoverOfIpoPct.toFixed(1)}% dalam 1 sesi — perpindahan barang masif ke ritel.`
+        );
+      } else if (latestDay.turnoverOfIpoPct >= 10 && latestClvPct < 55) {
+        dangerScore += 1;
+        triggers.push(
+          `Turnover naik ${latestDay.turnoverOfIpoPct.toFixed(1)}% disertai tekanan jual (CLV ${latestClvPct.toFixed(0)}%).`
+        );
+      }
+    }
+
+    if (
+      avgPrevVol5 > 0 &&
+      volRatioPrev5 >= 2.2 &&
+      (latestDay.changePctFromPrev <= 0 || latestClvPct < 45)
+    ) {
+      dangerScore += 2;
+      triggers.push(
+        `Volume distribusi melonjak ${volRatioPrev5.toFixed(1)}x rata-rata 5 sesi dengan penutupan lemah (CLV ${latestClvPct.toFixed(0)}%).`
+      );
+    }
+
+    if (prevDay && prevDay.low > 0 && latestDay.close < prevDay.low && fullHistory.length >= 2) {
+      dangerScore += 2;
+      triggers.push(
+        `Harga jebol di bawah Low kemarin (Rp ${prevDay.low.toLocaleString('id-ID')}) — batas Trailing Stop patah.`
+      );
+    } else if (fullHistory.length >= 5 && latestDay.close < ema5Approx * 0.985 && gainFromIpoPct >= 15) {
+      dangerScore += 1;
+      triggers.push(
+        `Harga patah di bawah rata-rata cepat 5 hari (Rp ${roundToBeiTick(ema5Approx).toLocaleString('id-ID')}).`
+      );
+    }
+
+    if (currentPrice < ipoPrice) {
+      dangerScore += 3;
+      triggers.push(
+        `Harga Rp ${currentPrice.toLocaleString('id-ID')} sudah jebol di bawah harga IPO Rp ${ipoPrice.toLocaleString('id-ID')}.`
+      );
+    } else if (drawdownFromAthPct <= -20) {
+      dangerScore += 3;
+      triggers.push(
+        `Sudah terkoreksi ${Math.abs(drawdownFromAthPct).toFixed(1)}% dari puncak ATH Rp ${athPrice.toLocaleString('id-ID')}.`
+      );
+    } else if (drawdownFromAthPct <= -10) {
+      dangerScore += 2;
+      triggers.push(
+        `Mulai turun ${Math.abs(drawdownFromAthPct).toFixed(1)}% dari puncak ATH Rp ${athPrice.toLocaleString('id-ID')} — rawan lanjut distribusi.`
+      );
+    }
+
+    if (latestClvPct <= 30 && latestDay.changePctFromPrev <= -3) {
+      dangerScore += 1;
+      triggers.push(
+        `Candle ditutup merah dekat harga terendah harian (${latestDay.changePctFromPrev.toFixed(1)}%, CLV ${latestClvPct.toFixed(0)}%).`
+      );
+    }
+  }
+
+  let exitUrgency: IpoExitUrgency = 'AMAN_TAHAN';
+  let exitHeadline = 'Supply Terkunci / Belum Ada Jejak Guyuran Besar';
+  let exitActionPlan =
+    'Belum ada sinyal distribusi besar pada data OHLCV terakhir. Pertahankan posisi dengan Trailing Stop ketat.';
+
+  const trailingStopBase = prevDay && prevDay.low > 0 ? Math.min(prevDay.low, latestDay.low) : latestDay.low;
+  const trailingStopPrice = Math.max(
+    50,
+    roundToBeiTick(
+      isCleanLockedAra ? latestDay.close * 0.96 : Math.min(trailingStopBase, ema5Approx)
+    )
+  );
+
+  if (isCleanLockedAra) {
+    exitUrgency = 'AMAN_TAHAN';
+    exitHeadline = `AMAN TAHAN — Masih Terkunci ARA (${lockedAraStreakFromDay1} sesi)`;
+    exitActionPlan =
+      'Supply masih terkunci tanpa distribusi. Biarkan profit berjalan, dan siapkan order jual cepat hanya jika antrean Bid ARA mulai termakan deras / bongkar.';
+  } else if (
+    dangerScore >= 3 ||
+    latestDay.dayState === 'CRACKED_ARA' ||
+    latestDay.dayState === 'LOCKED_ARB' ||
+    currentPrice < ipoPrice
+  ) {
+    exitUrgency = 'KELUAR_DARURAT';
+    exitHeadline = 'ALERT KELUAR DARURAT — Terdeteksi Distribusi Bandar / Dana Besar';
+    exitActionPlan =
+      'Amankan profit atau potong kerugian SEGERA saat pantulan intraday (Jual 70–100%). Dilarang average down pada saham IPO yang sedang dibuang bandar.';
+  } else if (
+    dangerScore >= 2 ||
+    (latestDay.dayState === 'RECOVERED_ARA' && (latestDay.turnoverOfIpoPct ?? 0) >= 10)
+  ) {
+    exitUrgency = 'WASPADA_DISTRIBUSI';
+    exitHeadline = 'WASPADA DISTRIBUSI — Mulai Ada Pelepasan Barang';
+    exitActionPlan = `Take Profit bertahap 30–50% dan pasang Trailing Stop ketat di Rp ${trailingStopPrice.toLocaleString('id-ID')}. Jika jebol, keluar penuh tanpa ragu.`;
+  }
+
+  const exitAlert: IpoExitAlert = {
+    urgency: exitUrgency,
+    dangerScore,
+    headline: exitHeadline,
+    actionPlan: exitActionPlan,
+    trailingStopPrice,
+    triggers:
+      triggers.length > 0
+        ? triggers
+        : [
+            isCleanLockedAra
+              ? 'Harga terkunci ARA rapat (O=H=L=C) dengan perputaran saham sangat kering.'
+              : 'Belum terdeteksi lonjakan volume jual atau breakdown di bawah Low sesi sebelumnya.',
+          ],
+    brokerCheckReminder:
+      'Catatan jujur: Data bursa publik tidak menyediakan Broker Summary & Foreign Net Sell menit-per-menit. Wajib cek aplikasi sekuritas: jika Broker Underwriter atau Top Buyer (AK/BK/YP/MG) berbalik Net Sell besar saat bid menipis, segera tekan JUAL tanpa menunggu sore.',
+  };
+
   let currentPhaseVerdict: IpoDecisionVerdict = day1Evaluation.verdict;
   let currentPhaseTitle = day1Evaluation.verdictTitle;
   let currentPhaseNote = day1Evaluation.verdictAction;
@@ -398,21 +559,21 @@ export function analyzeHistoricalIpo(
       currentPhaseVerdict = 'HOLD_MULTI_ARA';
       currentPhaseTitle = `FASE MULTI-ARA AKTIF — Hari ke-${fullHistory.length} Masih Terkunci ARA`;
       currentPhaseNote = `Terkunci ARA ${lockedAraStreakFromDay1} sesi dari listing. Pertahankan trailing ketat; bersiap Take Profit jika muncul First Cracked ARA dengan lonjakan volume.`;
-    } else if (drawdownFromAthPct <= -30 || currentPrice < ipoPrice) {
-      currentPhaseVerdict = 'HINDARI_DISTRIBUSI';
-      currentPhaseTitle = `FASE PASCA-PUNCAK / DISTRIBUSI — Turun ${Math.abs(drawdownFromAthPct).toFixed(1)}% dari ATH`;
-      currentPhaseNote =
-        currentPrice < ipoPrice
-          ? `Harga saat ini Rp ${currentPrice.toLocaleString('id-ID')} sudah di bawah harga IPO Rp ${ipoPrice.toLocaleString('id-ID')}. Evaluasi disiplin Cut Loss / jangan kejar balik tanpa struktur uptrend baru.`
-          : `Emiten pernah mencetak puncak ATH Rp ${athPrice.toLocaleString('id-ID')} (+${gainToAthPct.toLocaleString('id-ID')}% dari IPO), namun kini terkoreksi dalam ${drawdownFromAthPct.toFixed(1)}% dari ATH. Fase euforia IPO sudah lewat — perlakukan sebagai saham reguler dengan filter teknikal ketat.`;
-    } else if (latestDay.dayState === 'CRACKED_ARA' || latestDay.dayState === 'LOCKED_ARB') {
-      currentPhaseVerdict = 'JUAL_CEPAT_EXIT';
-      currentPhaseTitle = `SINYAL EXIT PASCA-IPO — ${latestDay.dayState === 'LOCKED_ARB' ? 'Terkunci ARB' : 'ARA Bongkar'}`;
-      currentPhaseNote = `Terdeteksi ${latestDay.dayState === 'LOCKED_ARB' ? 'ARB' : 'kegagalan kunci ARA'} pada sesi terakhir (${latestDay.date}). Amankan profit yang sudah terbentuk.`;
+    } else if (exitUrgency === 'KELUAR_DARURAT') {
+      currentPhaseVerdict =
+        currentPrice < ipoPrice || drawdownFromAthPct <= -20
+          ? 'HINDARI_DISTRIBUSI'
+          : 'JUAL_CEPAT_EXIT';
+      currentPhaseTitle = `ALERT KELUAR IPO (H+${fullHistory.length}) — ${exitHeadline}`;
+      currentPhaseNote = `${triggers[0] || ''} ${exitActionPlan}`.trim();
+    } else if (exitUrgency === 'WASPADA_DISTRIBUSI') {
+      currentPhaseVerdict = 'HOLD_KETAT_TRAILING';
+      currentPhaseTitle = `WASPADA DISTRIBUSI (H+${fullHistory.length}) — Siapkan Exit Bertahap`;
+      currentPhaseNote = `${triggers[0] || ''} ${exitActionPlan}`.trim();
     } else {
       currentPhaseVerdict = 'HOLD_KETAT_TRAILING';
       currentPhaseTitle = `FASE KONSOLIDASI PASCA-IPO — Hari ke-${fullHistory.length}`;
-      currentPhaseNote = `Saham sudah melewati fase kunci ARA awal. Gunakan batas Low swing terakhir sebagai Trailing Stop dan pantau volume distribusi.`;
+      currentPhaseNote = `Saham sudah melewati fase kunci ARA awal. Gunakan Trailing Stop Rp ${trailingStopPrice.toLocaleString('id-ID')} dan pantau volume distribusi.`;
     }
   }
 
@@ -445,6 +606,7 @@ export function analyzeHistoricalIpo(
     currentPhaseVerdict,
     currentPhaseTitle,
     currentPhaseNote,
+    exitAlert,
     firstCrackDay,
     history: trimmedHistory,
     dataProvider: opts.dataProvider,
