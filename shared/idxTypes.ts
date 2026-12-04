@@ -176,6 +176,46 @@ export interface StockMacroAlignment {
   detail: string;
 }
 
+export interface StockFundamentals {
+  peRatio: number | null; // Trailing PER (x)
+  forwardPe: number | null;
+  pbvRatio: number | null; // Price to Book Value (x)
+  epsTtm: number | null; // Earnings per share (Rp)
+  bookValuePerShare: number | null; // BVPS (Rp)
+  roePct: number | null; // Return on Equity (%)
+  derRatio: number | null; // Debt-to-Equity ratio (x)
+  netMarginPct: number | null; // Net Profit Margin (%)
+  operatingMarginPct: number | null; // Operating Margin (%)
+  dividendYieldPct: number | null; // Trailing Annual Dividend Yield (%)
+  revenueGrowthPct: number | null; // YoY Revenue Growth (%)
+  earningsGrowthPct: number | null; // YoY Earnings Growth (%)
+  freeCashFlowIdr: number | null; // Free Cash Flow (Rp)
+  marketCapIdr: number | null; // Market Cap (Rp)
+  fiftyTwoWeekHigh: number | null;
+  fiftyTwoWeekLow: number | null;
+  discountFrom52wHighPct: number | null; // % below 52-week high
+  enriched: boolean; // true if quoteSummary financialData was fetched
+}
+
+export type BuffettGrade = 'BELI_DISKON' | 'PANTAU_NILAI' | 'BUKAN_BUFFETT';
+
+export interface BuffettAnalysis {
+  available: boolean;
+  qualified: boolean; // true for BELI_DISKON
+  grade: BuffettGrade;
+  score: number; // 0 to 7
+  totalPillars: number;
+  pillars: ConfluenceCheck[];
+  intrinsicValue: number | null; // Conservative Graham/Earnings intrinsic value (Rp)
+  marginOfSafetyPct: number | null; // % discount below intrinsic value
+  upsideToIntrinsicPct: number | null; // % upside to intrinsic value
+  buyZoneMax: number | null; // Max buy price keeping >= 25% Margin of Safety
+  capitalGainHorizon: string; // e.g. "6–24 bulan (Compounding)"
+  headline: string;
+  actionPlan: string;
+  fundamentals: StockFundamentals | null;
+}
+
 export interface StockAnalysis {
   symbol: string;
   yahooTicker: string;
@@ -204,6 +244,7 @@ export interface StockAnalysis {
   araWatch: AraWatchInfo;
   multiBagger: MultiBaggerAnalysis;
   bsjp: BsjpAnalysis;
+  buffett: BuffettAnalysis;
   macroAlignment: StockMacroAlignment;
   indicators: TechnicalSnapshot;
   tradePlan: TradePlan;
@@ -246,6 +287,8 @@ export interface MarketScanResponse {
     trapBlockedCount: number;
     bsjpPriorityCount: number;
     bsjpCandidateCount: number;
+    buffettBuyCount: number;
+    buffettWatchCount: number;
   };
 }
 
@@ -347,6 +390,36 @@ export interface CronScanReport {
     upDownVolumeRatio15d: number;
     pivotPrice: number;
     ema20: number;
+    cutLoss: number;
+    headline: string;
+  }>;
+  buffettCandidates?: Array<{
+    symbol: string;
+    lastClose: number;
+    grade: BuffettGrade;
+    score: number;
+    totalPillars: number;
+    peRatio: number | null;
+    pbvRatio: number | null;
+    roePct: number | null;
+    derRatio: number | null;
+    dividendYieldPct: number | null;
+    intrinsicValue: number | null;
+    marginOfSafetyPct: number | null;
+    upsideToIntrinsicPct: number | null;
+    headline: string;
+  }>;
+  dayTradeCandidates?: Array<{
+    symbol: string;
+    lastPrice: number;
+    changePct: number;
+    grade: DayTradeGrade;
+    setupType: DayTradeSetupType;
+    rvolIntraday: number;
+    vwap: number;
+    distToVwapPct: number;
+    avgRange5dPct: number;
+    tp1: number;
     cutLoss: number;
     headline: string;
   }>;
@@ -533,5 +606,98 @@ export interface AutoIpoRadarResponse {
   upcomingIpos: AutoDiscoveredIpoItem[];
   recentListings: AutoDiscoveredIpoItem[];
 }
+
+export type DayTradeGrade = 'SIAP_EKSEKUSI' | 'PANTAU_VWAP' | 'JEBAKAN_FOMO' | 'TIDAK_LAYAK';
+
+export type DayTradeSetupType =
+  | 'BREAKOUT_AWAL'
+  | 'PULLBACK_VWAP'
+  | 'JEBAKAN_PUCUK'
+  | 'JEBAKAN_GUYURAN'
+  | 'NETRAL';
+
+export interface IntradayBar {
+  timeWib: string; // HH:mm
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+}
+
+export interface DayTradePlan {
+  entryIdeal: number;
+  entryMax: number;
+  cutLoss: number;
+  tp1: number;
+  tp2: number;
+  riskPct: number;
+  rewardTp1Pct: number;
+  netRewardAfterFeePct: number; // Net after ~0.40% BEI buy+sell fee
+  riskRewardNet: number;
+  lotCostIdr: number;
+}
+
+export interface DayTradeCandidate {
+  symbol: string;
+  name: string;
+  sector: string;
+  tradingDate: string;
+  lastBarTimeWib: string;
+  lastPrice: number;
+  prevClose: number;
+  changePct: number;
+  dayHigh: number;
+  dayLow: number;
+  vwap: number;
+  distToVwapPct: number;
+  orb15High: number;
+  orb15Low: number;
+  intradayRangePct: number;
+  avgRange5dPct: number;
+  upperWickPct: number;
+  rvolIntraday: number;
+  intradayValueIdr: number;
+  momentum5m: 'MENGUAT' | 'KONSOLIDASI' | 'MELEMAH';
+  grade: DayTradeGrade;
+  setupType: DayTradeSetupType;
+  score: number;
+  totalChecks: number;
+  checks: ConfluenceCheck[];
+  headline: string;
+  trapWarning: string | null;
+  executionRule: string;
+  plan: DayTradePlan;
+  bars: IntradayBar[];
+}
+
+export interface DayTradeIhsgStatus {
+  tradingDate: string;
+  lastTimeWib: string;
+  lastPrice: number;
+  prevClose: number;
+  changePct: number;
+  vwap: number;
+  aboveVwap: boolean;
+  mode: 'AGRESIF_TERUKUR' | 'DEFENSIF_IHSG_MERAH';
+  note: string;
+}
+
+export interface DayTradeScanResponse {
+  scannedAt: string;
+  cached: boolean;
+  stale: boolean;
+  ihsgIntraday: DayTradeIhsgStatus | null;
+  summary: {
+    totalScanned: number;
+    readyCount: number;
+    watchVwapCount: number;
+    trapBlockedCount: number;
+    highVelocityCount: number;
+  };
+  candidates: DayTradeCandidate[];
+}
+
 
 

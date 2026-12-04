@@ -11,6 +11,7 @@ import {
   scanIdxMarket,
   verifyCronAuthorization,
 } from './shared/idxFetcher.ts';
+import { scanIntradayDayTrade } from './shared/idxDayTrade.ts';
 import { discoverAndAnalyzeIpos } from './shared/idxIpoRadar.ts';
 import { fetchStockSentiment } from './shared/idxSentiment.ts';
 
@@ -124,6 +125,18 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal memindai radar IPO otomatis';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/daytrade', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await scanIntradayDayTrade(force);
+      res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal memindai radar day trader 5m';
       res.status(502).json({ error: message });
     }
   });

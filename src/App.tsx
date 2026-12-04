@@ -2,6 +2,7 @@ import {
   Activity,
   Briefcase,
   Clock,
+  Landmark,
   Menu,
   Moon,
   RefreshCw,
@@ -10,6 +11,7 @@ import {
   ShieldAlert,
   Sun,
   X,
+  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
@@ -18,13 +20,15 @@ import type {
   StockAnalysis,
 } from '../shared/idxTypes.ts';
 import { BsjpView } from './components/BsjpView.tsx';
+import { BuffettValueView } from './components/BuffettValueView.tsx';
+import { DayTradeView } from './components/DayTradeView.tsx';
 import { DeployCronView } from './components/DeployCronView.tsx';
 import { ExitAlertView } from './components/ExitAlertView.tsx';
 import { IpoRadarView } from './components/IpoRadarView.tsx';
 import { PortfolioRiskView } from './components/PortfolioRiskView.tsx';
 import { ScreenerView } from './components/ScreenerView.tsx';
 
-type NavTab = 'screener' | 'bsjp' | 'ipo' | 'alerts' | 'portfolio' | 'deploy';
+type NavTab = 'screener' | 'daytrade' | 'bsjp' | 'buffett' | 'ipo' | 'alerts' | 'portfolio' | 'deploy';
 
 const PORTFOLIO_STORAGE_KEY = 'pilar_idx_positions_v1';
 const THEME_STORAGE_KEY = 'pilar_idx_theme_v1';
@@ -32,7 +36,9 @@ const LAST_SCAN_STORAGE_KEY = 'pilar_idx_last_scan_v1';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'screener', label: 'Screener Swing', icon: Activity },
+  { id: 'daytrade', label: 'Day Trader 5m', icon: Zap },
   { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
+  { id: 'buffett', label: 'Value Buffett', icon: Landmark },
   { id: 'ipo', label: 'Radar IPO', icon: Rocket },
   { id: 'alerts', label: 'Alert Keluar', icon: ShieldAlert },
   { id: 'portfolio', label: 'Portofolio & Risiko', icon: Briefcase },
@@ -207,6 +213,8 @@ export default function App() {
               trapBlockedCount: stock.manipulationFlags.length > 0 ? 1 : 0,
               bsjpPriorityCount: stock.bsjp.grade === 'PRIORITAS' ? 1 : 0,
               bsjpCandidateCount: stock.bsjp.qualified ? 1 : 0,
+              buffettBuyCount: stock.buffett.grade === 'BELI_DISKON' ? 1 : 0,
+              buffettWatchCount: stock.buffett.grade === 'PANTAU_NILAI' ? 1 : 0,
             },
           };
         }
@@ -229,6 +237,8 @@ export default function App() {
             ).length,
             bsjpPriorityCount: nextStocks.filter((s) => s.bsjp.grade === 'PRIORITAS').length,
             bsjpCandidateCount: nextStocks.filter((s) => s.bsjp.qualified).length,
+            buffettBuyCount: nextStocks.filter((s) => s.buffett.grade === 'BELI_DISKON').length,
+            buffettWatchCount: nextStocks.filter((s) => s.buffett.grade === 'PANTAU_NILAI').length,
           },
         };
       });
@@ -425,10 +435,30 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'daytrade' && (
+            <DayTradeView
+              dailyStocks={scanData?.stocks ?? []}
+              onInspectSymbol={(sym) => {
+                setSelectedSymbol(sym);
+                setActiveTab('screener');
+              }}
+              onAddToPortfolio={handleAddFromDetail}
+            />
+          )}
+
           {activeTab === 'bsjp' && (
             <BsjpView
               stocks={scanData?.stocks ?? []}
               macroRadar={scanData?.macroRadar ?? null}
+              loading={loading}
+              onInspectStock={handleInspectStock}
+              onAddToPortfolio={handleAddFromDetail}
+            />
+          )}
+
+          {activeTab === 'buffett' && (
+            <BuffettValueView
+              stocks={scanData?.stocks ?? []}
               loading={loading}
               onInspectStock={handleInspectStock}
               onAddToPortfolio={handleAddFromDetail}

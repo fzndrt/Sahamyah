@@ -4,6 +4,8 @@ import type {
   BsjpBacktestStats,
   BsjpGrade,
   BsjpPlan,
+  BuffettAnalysis,
+  BuffettGrade,
   Candle,
   ConfluenceCheck,
   ExitUrgency,
@@ -16,6 +18,7 @@ import type {
   MultiBaggerStage,
   SignalStatus,
   StockAnalysis,
+  StockFundamentals,
   TechnicalSnapshot,
   TradePlan,
   TrendRegime,
@@ -312,6 +315,247 @@ export function analyzeIndex(raw: RawOhlcv[], symbol: string, name: string): Ind
   };
 }
 
+function buildBuffettAnalysis(params: {
+  symbol: string;
+  sector: string;
+  lastClose: number;
+  changePct: number;
+  cmf20: number;
+  rsi14: number;
+  manipulationRisk: ManipulationRisk;
+  thinLiquidity: boolean;
+  pennyOrFcaRisk: boolean;
+  fundamentals: StockFundamentals | null;
+}): BuffettAnalysis {
+  const {
+    sector,
+    lastClose,
+    changePct,
+    cmf20,
+    manipulationRisk,
+    thinLiquidity,
+    pennyOrFcaRisk,
+    fundamentals: f,
+  } = params;
+
+  if (!f || (f.peRatio === null && f.pbvRatio === null && f.roePct === null)) {
+    return {
+      available: false,
+      qualified: false,
+      grade: 'BUKAN_BUFFETT',
+      score: 0,
+      totalPillars: 7,
+      pillars: [],
+      intrinsicValue: null,
+      marginOfSafetyPct: null,
+      upsideToIntrinsicPct: null,
+      buyZoneMax: null,
+      capitalGainHorizon: '6–24 bulan (Compounding)',
+      headline: 'Data fundamental kuartalan belum tersedia untuk emiten ini',
+      actionPlan: 'Tunggu pembaruan laporan keuangan sebelum mempertimbangkan investasi nilai.',
+      fundamentals: f,
+    };
+  }
+
+  const sectorLower = sector.toLowerCase();
+  const isFinancial =
+    sectorLower.includes('keuangan') ||
+    sectorLower.includes('bank') ||
+    sectorLower.includes('finansial');
+  const isCyclical =
+    sectorLower.includes('energi') ||
+    sectorLower.includes('bahan baku') ||
+    sectorLower.includes('tambang') ||
+    sectorLower.includes('komoditas');
+
+  // Conservative Intrinsic Value: Graham Number blended with Conservative Earnings Multiple
+  let rawIntrinsic: number | null = null;
+  if (f.epsTtm !== null && f.epsTtm > 0 && f.bookValuePerShare !== null && f.bookValuePerShare > 0) {
+    const graham = Math.sqrt(22.5 * f.epsTtm * f.bookValuePerShare);
+    // Conservative earnings power multiple: cyclical capped at 9x, quality non-cyclical up to 13x
+    const roeClamped = Math.min(28, Math.max(10, f.roePct ?? 14));
+    const conservativeMult = isCyclical
+      ? Math.min(9.5, Math.max(6.5, roeClamped * 0.42))
+      : Math.min(13.5, Math.max(8.5, roeClamped * 0.6));
+    const epv = f.epsTtm * conservativeMult;
+    rawIntrinsic = Math.min(graham, epv * 1.15);
+    // Cap optimistic valuation outlier so Margin of Safety stays realistic
+    rawIntrinsic = Math.min(rawIntrinsic, lastClose * (isCyclical ? 2.1 : 2.5));
+  } else if (f.epsTtm !== null && f.epsTtm > 0) {
+    rawIntrinsic = f.epsTtm * (isCyclical ? 8 : 11);
+  }
+
+  const intrinsicValue =
+    rawIntrinsic !== null && rawIntrinsic > 0 ? roundToBeiTick(rawIntrinsic, 'floor') : null;
+  const marginOfSafetyPct =
+    intrinsicValue !== null && intrinsicValue > 0
+      ? Number((((intrinsicValue - lastClose) / intrinsicValue) * 100).toFixed(1))
+      : null;
+  const upsideToIntrinsicPct =
+    intrinsicValue !== null && lastClose > 0
+      ? Number((((intrinsicValue - lastClose) / lastClose) * 100).toFixed(1))
+      : null;
+  const buyZoneMax =
+    intrinsicValue !== null && intrinsicValue > 0
+      ? roundToBeiTick(intrinsicValue * 0.75, 'floor')
+      : null;
+
+  // --- 7 Pillars of Warren Buffett (Rule #1 Never Lose Money + Compound Capital Gain) ---
+  // 1. Economic Moat / High ROE
+  const roeOk = f.roePct !== null && f.roePct >= 15;
+
+  // 2. Fortress Balance Sheet (Low Debt / Positive FCF; Banks judged on NPM >= 20% & Dividen)
+  let balanceSheetOk = false;
+  let balanceSheetDetail = 'Menunggu data rasio utang (DER) & arus kas bebas (FCF).';
+  if (isFinancial) {
+    balanceSheetOk =
+      (f.netMarginPct !== null ? f.netMarginPct >= 20 : true) &&
+      (f.dividendYieldPct !== null && f.dividendYieldPct >= 3.5);
+    balanceSheetDetail = `Sektor perbankan/keuangan (DER tidak dipakai) · NPM ${
+      f.netMarginPct !== null ? `${f.netMarginPct.toFixed(1)}%` : 'N/A'
+    } · Dividen ${f.dividendYieldPct !== null ? `${f.dividendYieldPct.toFixed(1)}%` : '0%'}`;
+  } else if (f.enriched) {
+    const derSafe = f.derRatio === null || f.derRatio <= 1.0;
+    const fcfPositive = f.freeCashFlowIdr === null || f.freeCashFlowIdr > 0;
+    balanceSheetOk = derSafe && fcfPositive;
+    const fcfLabel =
+      f.freeCashFlowIdr !== null
+        ? `${f.freeCashFlowIdr >= 0 ? '+' : ''}Rp ${(f.freeCashFlowIdr / 1e12).toFixed(2)}T`
+        : 'N/A';
+    balanceSheetDetail = `DER ${f.derRatio !== null ? `${f.derRatio.toFixed(2)}x` : 'N/A'} (maks 1,0x) · Free Cash Flow ${fcfLabel}`;
+  } else {
+    balanceSheetOk = f.pbvRatio !== null && f.pbvRatio <= 1.8 && (f.dividendYieldPct ?? 0) >= 3;
+    balanceSheetDetail = `Estimasi awal PBV ${f.pbvRatio?.toFixed(2) ?? 'N/A'}x & dividen tunai ${
+      f.dividendYieldPct?.toFixed(1) ?? '0'
+    }%`;
+  }
+
+  // 3. Pricing Power / Strong Profit Margin
+  const marginOk = f.enriched
+    ? (f.netMarginPct !== null && f.netMarginPct >= 10) ||
+      (f.operatingMarginPct !== null && f.operatingMarginPct >= 12)
+    : f.roePct !== null && f.roePct >= 16;
+  const marginDetail = f.enriched
+    ? `Net Margin ${f.netMarginPct !== null ? `${f.netMarginPct.toFixed(1)}%` : 'N/A'} · Operating Margin ${
+        f.operatingMarginPct !== null ? `${f.operatingMarginPct.toFixed(1)}%` : 'N/A'
+      }${f.revenueGrowthPct !== null ? ` · Pertumbuhan Omzet ${f.revenueGrowthPct >= 0 ? '+' : ''}${f.revenueGrowthPct.toFixed(1)}%` : ''}`
+    : `Proxy profitabilitas: ROE ${f.roePct !== null ? `${f.roePct.toFixed(1)}%` : 'N/A'}`;
+
+  // 4. Mispriced Valuation (PER & PBV cheap relative to quality)
+  const valuationOk =
+    f.peRatio !== null &&
+    f.peRatio > 0 &&
+    ((f.peRatio <= 11.5 && (f.pbvRatio === null || f.pbvRatio <= 2.2)) ||
+      (f.peRatio <= 14.5 && (f.roePct ?? 0) >= 20 && (f.pbvRatio === null || f.pbvRatio <= 3.0)));
+
+  // 5. Rule #1: Margin of Safety >= 25% below Conservative Intrinsic Value
+  const mosOk = marginOfSafetyPct !== null && marginOfSafetyPct >= 25;
+
+  // 6. Cash Dividend Shield & Institutional Scale (Avoid small pump-and-dump)
+  const mcapT = (f.marketCapIdr ?? 0) / 1e12;
+  const dividendAndScaleOk =
+    (f.dividendYieldPct ?? 0) >= 3.0 && mcapT >= 3.0 && !pennyOrFcaRisk && !thinLiquidity;
+
+  // 7. Anti-Value-Trap Timing (Discounted from 52W High without active crash/manipulation)
+  const disc52w = f.discountFrom52wHighPct ?? 0;
+  const antiValueTrapOk =
+    manipulationRisk !== 'TINGGI' &&
+    changePct > -4.8 &&
+    cmf20 >= -0.10 &&
+    !pennyOrFcaRisk &&
+    !thinLiquidity;
+
+  const pillars: ConfluenceCheck[] = [
+    {
+      label: '1. Moat Profitabilitas Tinggi (ROE >= 15%)',
+      passed: roeOk,
+      detail: `ROE ${f.roePct !== null ? `${f.roePct.toFixed(1)}%` : 'N/A'} — bukti bisnis efisien melipatgandakan modal pemegang saham.`,
+    },
+    {
+      label: '2. Benteng Utang & Kas Bebas (Anti-Kebangkrutan)',
+      passed: balanceSheetOk,
+      detail: balanceSheetDetail,
+    },
+    {
+      label: '3. Margin Keuntungan Kuat (Pricing Power)',
+      passed: marginOk,
+      detail: marginDetail,
+    },
+    {
+      label: '4. Valuasi Salah Harga (PER & PBV Murah)',
+      passed: valuationOk,
+      detail: `PER ${f.peRatio !== null ? `${f.peRatio.toFixed(1)}x` : 'N/A'} · PBV ${
+        f.pbvRatio !== null ? `${f.pbvRatio.toFixed(2)}x` : 'N/A'
+      } · EPS Rp ${f.epsTtm !== null ? Math.round(f.epsTtm).toLocaleString('id-ID') : 'N/A'}`,
+    },
+    {
+      label: '5. Margin of Safety >= 25% (Rule #1 Anti-Rugi)',
+      passed: mosOk,
+      detail:
+        intrinsicValue !== null && marginOfSafetyPct !== null
+          ? `Nilai Wajar Konservatif Rp ${intrinsicValue.toLocaleString('id-ID')} · Diskon (MoS) ${marginOfSafetyPct.toFixed(0)}% · Potensi Upside ${
+              upsideToIntrinsicPct !== null && upsideToIntrinsicPct >= 0 ? '+' : ''
+            }${upsideToIntrinsicPct?.toFixed(0) ?? 0}%`
+          : 'Nilai intrinsik belum dapat dihitung (EPS atau BVPS negatif).',
+    },
+    {
+      label: '6. Perisai Dividen Tunai (>= 3%) & Skala Mapan',
+      passed: dividendAndScaleOk,
+      detail: `Dividen ${f.dividendYieldPct !== null ? `${f.dividendYieldPct.toFixed(1)}%/thn` : '0%'} · Kapitalisasi Pasar Rp ${mcapT.toFixed(1)} Triliun`,
+    },
+    {
+      label: '7. Anti-Value-Trap (Bebas Guyuran Ekstrim & Zona Diskon)',
+      passed: antiValueTrapOk,
+      detail: `Diskon ${disc52w.toFixed(0)}% dari puncak 52 minggu · CMF ${cmf20 >= 0 ? '+' : ''}${cmf20.toFixed(2)} · Risiko manipulasi ${manipulationRisk}`,
+    },
+  ];
+
+  const score = pillars.filter((p) => p.passed).length;
+
+  let grade: BuffettGrade = 'BUKAN_BUFFETT';
+  let qualified = false;
+  let headline = 'Belum memenuhi standar Margin of Safety & Moat Warren Buffett';
+  let actionPlan =
+    'Jangan memaksakan beli jika valuasi belum memberi diskon aman >= 25% atau fundamental utang/laba belum solid.';
+
+  if (
+    antiValueTrapOk &&
+    mosOk &&
+    roeOk &&
+    valuationOk &&
+    (score >= 6 || (score === 5 && (marginOfSafetyPct ?? 0) >= 35 && (f.roePct ?? 0) >= 18))
+  ) {
+    grade = 'BELI_DISKON';
+    qualified = true;
+    headline = `Beli Diskon Buffett (${score}/7) · MoS ${marginOfSafetyPct?.toFixed(0)}% · ROE ${f.roePct?.toFixed(1)}% · Div ${f.dividendYieldPct?.toFixed(1) ?? '0'}%`;
+    actionPlan = `Akumulasi bertahap (cicil 3 termin / DCA) di bawah Rp ${(buyZoneMax ?? lastClose).toLocaleString('id-ID')}, bukan all-in sekaligus. Pegang untuk compounding dividen (${f.dividendYieldPct?.toFixed(1) ?? '0'}%/thn) + potensi capital gain +${upsideToIntrinsicPct?.toFixed(0) ?? 0}% menuju nilai wajar Rp ${(intrinsicValue ?? lastClose).toLocaleString('id-ID')}. Evaluasi ulang HANYA jika laba/ROE merosot di bawah 12%.`;
+  } else if (score >= 4 && roeOk && !pennyOrFcaRisk && !thinLiquidity) {
+    grade = 'PANTAU_NILAI';
+    headline = `Bisnis Berkualitas (${score}/7) — Tunggu Diskon Lebih Dalam / Konfirmasi Kas`;
+    actionPlan =
+      buyZoneMax !== null && lastClose > buyZoneMax
+        ? `Bisnis solid (ROE ${f.roePct?.toFixed(1)}%), namun harga saat ini belum cukup murah. Masukkan watchlist dan antre beli bertahap jika turun di bawah Rp ${buyZoneMax.toLocaleString('id-ID')} (MoS >= 25%).`
+        : `Periksa laporan kuartal terbaru untuk memastikan arus kas bebas (FCF) dan margin tetap terjaga sebelum mulai cicil.`;
+  }
+
+  return {
+    available: true,
+    qualified,
+    grade,
+    score,
+    totalPillars: pillars.length,
+    pillars,
+    intrinsicValue,
+    marginOfSafetyPct,
+    upsideToIntrinsicPct,
+    buyZoneMax,
+    capitalGainHorizon: isCyclical ? '6–18 bulan (Siklus Komoditas)' : '1–3 tahun (Compounding)',
+    headline,
+    actionPlan,
+    fundamentals: f,
+  };
+}
+
 export function analyzeStock(
   symbol: string,
   yahooTicker: string,
@@ -320,7 +564,9 @@ export function analyzeStock(
   raw: RawOhlcv[],
   options?: {
     ihsgReturn20dPct?: number | null;
+    ihsgRegime?: 'Bullish' | 'Sideways' | 'Bearish' | null;
     macroRadar?: MacroRadarSummary | null;
+    fundamentals?: StockFundamentals | null;
     dataProvider?: string;
     isStale?: boolean;
   }
@@ -1168,6 +1414,26 @@ export function analyzeStock(
   let signal: SignalStatus = 'PANTAU';
   let setupLabel = 'Konsolidasi — Tunggu Konfirmasi';
 
+  const ihsgWeak =
+    options?.ihsgRegime === 'Bearish' ||
+    options?.ihsgRegime === 'Sideways' ||
+    options?.macroRadar?.foreignFlowEnvironment === 'TERTEKAN';
+  const rsStrongForWeakMarket =
+    relativeStrengthVsIhsg20d === null ? changePct >= 0.5 : relativeStrengthVsIhsg20d >= 2.0;
+
+  const buffett = buildBuffettAnalysis({
+    symbol,
+    sector,
+    lastClose: last.close,
+    changePct,
+    cmf20,
+    rsi14,
+    manipulationRisk,
+    thinLiquidity,
+    pennyOrFcaRisk,
+    fundamentals: options?.fundamentals ?? null,
+  });
+
   if (exitUrgency === 'KRITIS' || bullTrap || (exitUrgency === 'TINGGI' && confluencePassed <= 3)) {
     signal = 'ALERT_KELUAR';
     setupLabel = bullTrap
@@ -1182,15 +1448,22 @@ export function analyzeStock(
       : thinLiquidity
         ? 'Diblokir Filter Likuiditas (< Rp 5 M/hari)'
         : 'Diblokir Filter Anti-Jebakan — Risiko Manipulasi Tinggi';
-  } else if (confluencePassed >= 6 && exitUrgency === 'AMAN' && antiTrapCheck) {
+  } else if (
+    confluencePassed >= 6 &&
+    exitUrgency === 'AMAN' &&
+    antiTrapCheck &&
+    (!ihsgWeak || (rsStrongForWeakMarket && cmf20 >= 0.04 && momentumCheck))
+  ) {
     signal = 'SETUP_BELI';
-    setupLabel =
-      araWatch.stage === 'BREAKOUT_KUAT'
+    setupLabel = ihsgWeak
+      ? 'Pemimpin Kuat Melawan Arus IHSG (RS & CMF Solid)'
+      : araWatch.stage === 'BREAKOUT_KUAT'
         ? 'Breakout Ekspansif + Akumulasi Institusi'
         : distanceToEma20Pct <= 2.5
           ? 'Buy on Pullback EMA 20 (Akumulasi Sehat)'
           : 'Trend Continuation Swing Terkonfirmasi';
   } else if (
+    !ihsgWeak &&
     confluencePassed === 5 &&
     trendCheck &&
     flowCheck &&
@@ -1199,6 +1472,16 @@ export function analyzeStock(
   ) {
     signal = 'SETUP_BELI';
     setupLabel = 'Setup Swing Terukur (Konfirmasi Bertahap)';
+  } else if (
+    ihsgWeak &&
+    confluencePassed >= 5 &&
+    trendCheck &&
+    flowCheck &&
+    antiTrapCheck &&
+    exitUrgency === 'AMAN'
+  ) {
+    signal = 'PANTAU';
+    setupLabel = 'Tertahan Mode Defensif IHSG — Tunggu Indeks Stabil / RS > +2%';
   } else if (trend === 'Downtrend') {
     signal = 'HINDARI';
     setupLabel = 'Tren Turun — Hindari Entry Baru';
@@ -1252,6 +1535,7 @@ export function analyzeStock(
     araWatch,
     multiBagger,
     bsjp,
+    buffett,
     macroAlignment,
     indicators,
     tradePlan,

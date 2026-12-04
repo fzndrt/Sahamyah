@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { scanIntradayDayTrade } from './idxDayTrade.ts';
+import { fetchSingleFundamental, fetchUniverseFundamentals } from './idxFundamentals.ts';
 import { analyzeIndex, analyzeStock, type RawOhlcv } from './idxIndicators.ts';
 import { analyzeHistoricalIpo } from './idxIpo.ts';
 import { discoverAndAnalyzeIpos } from './idxIpoRadar.ts';
@@ -15,6 +17,7 @@ import type {
   MacroRadarSummary,
   MarketScanResponse,
   StockAnalysis,
+  StockFundamentals,
 } from './idxTypes.ts';
 import { IDX_SYMBOL_MAP, IDX_UNIVERSE, normalizeIdxSymbol } from './idxUniverse.ts';
 
@@ -355,7 +358,9 @@ export async function fetchSingleStockAnalysis(
   rawSymbol: string,
   forceRefresh = false,
   ihsgReturn20dPct?: number | null,
-  macroRadar?: MacroRadarSummary | null
+  macroRadar?: MacroRadarSummary | null,
+  ihsgRegime?: 'Bullish' | 'Sideways' | 'Bearish' | null,
+  fundamentals?: StockFundamentals | null
 ): Promise<StockAnalysis> {
   const symbol = normalizeIdxSymbol(rawSymbol);
   if (!symbol) {
@@ -375,25 +380,36 @@ export async function fetchSingleStockAnalysis(
   };
 
   let ihsgRet = ihsgReturn20dPct;
+  let activeRegime = ihsgRegime;
   let activeMacro = macroRadar;
+  let activeFundamentals = fundamentals;
 
-  if (ihsgRet === undefined || activeMacro === undefined) {
-    const [ihsgRes, macroRes] = await Promise.all([
+  if (ihsgRet === undefined || activeMacro === undefined || activeFundamentals === undefined) {
+    const [ihsgRes, macroRes, fundRes] = await Promise.all([
       ihsgRet === undefined
         ? fetchResilientOhlcv('^JKSE')
-            .then((r) => analyzeIndex(r.candles, 'IHSG', 'Indeks Harga Saham Gabungan')?.return20dPct ?? null)
+            .then((r) => analyzeIndex(r.candles, 'IHSG', 'Indeks Harga Saham Gabungan'))
             .catch(() => null)
-        : Promise.resolve(ihsgRet),
+        : Promise.resolve(null),
       activeMacro === undefined ? fetchMacroRadar(false).catch(() => null) : Promise.resolve(activeMacro),
+      activeFundamentals === undefined
+        ? fetchSingleFundamental(meta.yahooTicker).catch(() => null)
+        : Promise.resolve(activeFundamentals),
     ]);
-    ihsgRet = ihsgRes;
+    if (ihsgRet === undefined) {
+      ihsgRet = ihsgRes?.return20dPct ?? null;
+      activeRegime = ihsgRes?.regime ?? null;
+    }
     activeMacro = macroRes;
+    activeFundamentals = fundRes;
   }
 
   const fetched = await fetchResilientOhlcv(meta.yahooTicker);
   const analysis = analyzeStock(meta.symbol, meta.yahooTicker, meta.name, meta.sector, fetched.candles, {
     ihsgReturn20dPct: ihsgRet,
+    ihsgRegime: activeRegime ?? null,
     macroRadar: activeMacro,
+    fundamentals: activeFundamentals ?? null,
     dataProvider: fetched.provider,
     isStale: fetched.isStale,
   });
@@ -431,10 +447,14 @@ export async function scanIdxMarket(options?: {
   let failoverUsed = false;
   let anyStale = false;
 
-  // Fetch IHSG and 5 global macro drivers in parallel first
-  const [ihsgOutcome, macroOutcome] = await Promise.all([
+  // Fetch IHSG, 5 global macro drivers, and cached IDX fundamentals in parallel
+  const [ihsgOutcome, macroOutcome, fundamentalsMap] = await Promise.all([
     fetchResilientOhlcv('^JKSE').catch(() => null),
     fetchMacroRadar(options?.forceRefresh).catch(() => null),
+    fetchUniverseFundamentals(
+      requestedSymbols.map((s) => `${s}.JK`),
+      false
+    ).catch(() => new Map<string, StockFundamentals>()),
   ]);
 
   if (ihsgOutcome) {
@@ -450,7 +470,9 @@ export async function scanIdxMarket(options?: {
       symbol,
       options?.forceRefresh,
       ihsg?.return20dPct ?? null,
-      macroRadar
+      macroRadar,
+      ihsg?.regime ?? null,
+      fundamentalsMap.get(`${symbol}.JK`) ?? null
     );
   });
 
@@ -539,6 +561,8 @@ export async function scanIdxMarket(options?: {
       ).length,
       bsjpPriorityCount: stocks.filter((s) => s.bsjp.grade === 'PRIORITAS').length,
       bsjpCandidateCount: stocks.filter((s) => s.bsjp.qualified).length,
+      buffettBuyCount: stocks.filter((s) => s.buffett.grade === 'BELI_DISKON').length,
+      buffettWatchCount: stocks.filter((s) => s.buffett.grade === 'PANTAU_NILAI').length,
     },
   };
 
@@ -630,6 +654,18 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     lines.push('  Catatan: Wajib cek Broker Summary (YP/AK/BK/MG) di sekuritas jam 15:45 WIB sebelum beli & jual di lonjakan pagi.');
   }
 
+  if (report.dayTradeCandidates && report.dayTradeCandidates.length > 0) {
+    lines.push('');
+    lines.push(`RADAR DAY TRADER 5M (ANTI-FOMO & VWAP — ${report.dayTradeCandidates.length}):`);
+    report.dayTradeCandidates.slice(0, 5).forEach((item) => {
+      const lotCost = formatRupiah(item.lastPrice * 100);
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotCost}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.setupType === 'PULLBACK_VWAP' ? 'PULLBACK VWAP' : 'BREAKOUT AWAL'}] · RVOL ${item.rvolIntraday.toFixed(1)}x | VWAP ${formatRupiah(item.vwap)} (${item.distToVwapPct >= 0 ? '+' : ''}${item.distToVwapPct.toFixed(1)}%) | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
+      );
+    });
+    lines.push('  Aturan Day Trade: Jangan kejar >+2,8% dari VWAP, jual 50% di TP1, dan WAJIB tutup sebelum 15:30 WIB jika macet.');
+  }
+
   lines.push('');
   if (report.exitAlerts.length > 0) {
     lines.push(`PERINGATAN KELUAR / JEBAKAN (${report.exitAlerts.length}):`);
@@ -663,6 +699,18 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.stage === 'SIAP_BREAKOUT' ? 'SIAP BREAKOUT' : 'BASE AKUMULASI'} ${item.score}/${item.totalSymptoms}] · Vol Naik/Turun ${item.upDownVolumeRatio15d}x | Pivot ${formatRupiah(item.pivotPrice)} | CL Awal ${formatRupiah(item.cutLoss)} | Trail EMA20 ${formatRupiah(item.ema20)}`
       );
     });
+  }
+
+  if (report.buffettCandidates && report.buffettCandidates.length > 0) {
+    lines.push('');
+    lines.push(`RADAR VALUE WARREN BUFFETT (ANTI-RUGI & COMPOUNDING — ${report.buffettCandidates.length}):`);
+    report.buffettCandidates.slice(0, 5).forEach((item) => {
+      const lotCost = formatRupiah(item.lastClose * 100);
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.score}/${item.totalPillars} Pilar] · PER ${item.peRatio?.toFixed(1) ?? '-'}x | PBV ${item.pbvRatio?.toFixed(2) ?? '-'}x | ROE ${item.roePct?.toFixed(1) ?? '-'}% | Div ${item.dividendYieldPct?.toFixed(1) ?? '0'}% | Nilai Wajar ${item.intrinsicValue ? formatRupiah(item.intrinsicValue) : '-'} (MoS ${item.marginOfSafetyPct?.toFixed(0) ?? '-'}% / Upside +${item.upsideToIntrinsicPct?.toFixed(0) ?? '-'}%)`
+      );
+    });
+    lines.push('  Strategi: Cicil bertahap (3 termin) di zona diskon, bukan all-in. Tahan untuk dividen + capital gain.');
   }
 
   if (report.ipoRadar) {
@@ -772,9 +820,10 @@ export async function dispatchServerNotifications(text: string): Promise<{
 }
 
 export async function executeCronScan(forceRefresh = true): Promise<CronScanReport> {
-  const [scan, ipoDiscovery] = await Promise.all([
+  const [scan, ipoDiscovery, dayTradeScan] = await Promise.all([
     scanIdxMarket({ forceRefresh }),
     discoverAndAnalyzeIpos(forceRefresh).catch(() => null),
+    scanIntradayDayTrade(forceRefresh).catch(() => null),
   ]);
 
   const buySetups = scan.stocks
@@ -854,6 +903,29 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
       headline: s.multiBagger.headline,
     }));
 
+  const buffettCandidates = scan.stocks
+    .filter((s) => s.buffett.grade === 'BELI_DISKON')
+    .sort((a, b) => {
+      if (b.buffett.score !== a.buffett.score) return b.buffett.score - a.buffett.score;
+      return (b.buffett.marginOfSafetyPct ?? 0) - (a.buffett.marginOfSafetyPct ?? 0);
+    })
+    .map((s) => ({
+      symbol: s.symbol,
+      lastClose: s.lastClose,
+      grade: s.buffett.grade,
+      score: s.buffett.score,
+      totalPillars: s.buffett.totalPillars,
+      peRatio: s.buffett.fundamentals?.peRatio ?? null,
+      pbvRatio: s.buffett.fundamentals?.pbvRatio ?? null,
+      roePct: s.buffett.fundamentals?.roePct ?? null,
+      derRatio: s.buffett.fundamentals?.derRatio ?? null,
+      dividendYieldPct: s.buffett.fundamentals?.dividendYieldPct ?? null,
+      intrinsicValue: s.buffett.intrinsicValue,
+      marginOfSafetyPct: s.buffett.marginOfSafetyPct,
+      upsideToIntrinsicPct: s.buffett.upsideToIntrinsicPct,
+      headline: s.buffett.headline,
+    }));
+
   const exitAlerts = scan.stocks
     .filter(
       (s) =>
@@ -874,6 +946,24 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
       ],
     }));
 
+  const dayTradeCandidates = (dayTradeScan?.candidates ?? [])
+    .filter((c) => c.grade === 'SIAP_EKSEKUSI')
+    .slice(0, 6)
+    .map((c) => ({
+      symbol: c.symbol,
+      lastPrice: c.lastPrice,
+      changePct: c.changePct,
+      grade: c.grade,
+      setupType: c.setupType,
+      rvolIntraday: c.rvolIntraday,
+      vwap: c.vwap,
+      distToVwapPct: c.distToVwapPct,
+      avgRange5dPct: c.avgRange5dPct,
+      tp1: c.plan.tp1,
+      cutLoss: c.plan.cutLoss,
+      headline: c.headline,
+    }));
+
   const baseReport = {
     ok: scan.stocks.length > 0,
     executedAt: scan.scannedAt,
@@ -892,6 +982,8 @@ export async function executeCronScan(forceRefresh = true): Promise<CronScanRepo
     bsjpCandidates,
     araWatchCandidates,
     multiBaggerCandidates,
+    buffettCandidates,
+    dayTradeCandidates,
     exitAlerts,
     ipoRadar: ipoDiscovery
       ? {
