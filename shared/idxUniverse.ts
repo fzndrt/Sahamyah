@@ -121,6 +121,11 @@ export const IDX_UNIVERSE: IdxStockMeta[] = [
   { symbol: 'SIDO', yahooTicker: 'SIDO.JK', name: 'Industri Jamu & Farmasi Sido Muncul Tbk', sector: 'Konsumer' },
   { symbol: 'WIIM', yahooTicker: 'WIIM.JK', name: 'Wismilak Inti Makmur Tbk', sector: 'Konsumer' },
   { symbol: 'HEAL', yahooTicker: 'HEAL.JK', name: 'Medikaloka Hermina Tbk', sector: 'Kesehatan' },
+  // Emiten Aktif Akumulasi Diam-Diam & Studi Kasus Multi-Bagger (GPRA, FUTR, SMIL, MGLV)
+  { symbol: 'GPRA', yahooTicker: 'GPRA.JK', name: 'Perdana Gapuraprima Tbk', sector: 'Properti & Kawasan' },
+  { symbol: 'FUTR', yahooTicker: 'FUTR.JK', name: 'Futura Energi Global Tbk', sector: 'Energi Terbarukan' },
+  { symbol: 'SMIL', yahooTicker: 'SMIL.JK', name: 'Sarana Mitra Luas Tbk', sector: 'Otomotif & Industri' },
+  { symbol: 'MGLV', yahooTicker: 'MGLV.JK', name: 'Panca Anugrah Wisesa Tbk', sector: 'Konsumer' },
 ];
 
 export const IDX_SYMBOL_MAP = new Map<string, IdxStockMeta>(

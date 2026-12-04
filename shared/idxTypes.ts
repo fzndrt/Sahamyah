@@ -99,9 +99,15 @@ export interface AraWatchInfo {
 
 export type MultiBaggerStage = 'SIAP_BREAKOUT' | 'BASE_AKUMULASI' | 'TIDAK';
 
+export type MultiBaggerFundamentalProfile =
+  | 'SUPER_RUNNER_FUNDAMENTAL'
+  | 'SPEKULATIF_POLA_MGLV'
+  | 'DATA_TERBATAS';
+
 export interface MultiBaggerAnalysis {
   isCandidate: boolean;
   stage: MultiBaggerStage;
+  fundamentalProfile: MultiBaggerFundamentalProfile;
   score: number;
   totalSymptoms: number;
   upDownVolumeRatio15d: number;
@@ -109,6 +115,13 @@ export interface MultiBaggerAnalysis {
   recoveryFrom6mLowPct: number;
   pivotPrice: number;
   obvBreakout: boolean;
+  peRatio: number | null;
+  pbvRatio: number | null;
+  roePct: number | null;
+  derRatio: number | null;
+  netMarginPct: number | null;
+  revenueGrowthPct: number | null;
+  financialAuditSummary: string;
   headline: string;
   trailingStrategy: string;
   symptoms: ConfluenceCheck[];
@@ -133,7 +146,7 @@ export interface BsjpPlan {
   rewardTp1Pct: number;
 }
 
-export type BsjpMode = 'MOMENTUM' | 'REBOUND_PULLBACK' | 'TIDAK_LAYAK';
+export type BsjpMode = 'MOMENTUM' | 'REBOUND_PULLBACK' | 'AKUMULASI_DIAM' | 'TIDAK_LAYAK';
 
 export interface BsjpAnalysis {
   qualified: boolean;
@@ -389,12 +402,18 @@ export interface CronScanReport {
     lastClose: number;
     changePct: number;
     stage: MultiBaggerStage;
+    fundamentalProfile?: MultiBaggerFundamentalProfile;
     score: number;
     totalSymptoms: number;
     upDownVolumeRatio15d: number;
     pivotPrice: number;
     ema20: number;
     cutLoss: number;
+    peRatio?: number | null;
+    pbvRatio?: number | null;
+    roePct?: number | null;
+    derRatio?: number | null;
+    financialAuditSummary?: string;
     headline: string;
   }>;
   buffettCandidates?: Array<{
@@ -419,6 +438,9 @@ export interface CronScanReport {
     changePct: number;
     grade: DayTradeGrade;
     setupType: DayTradeSetupType;
+    isStaircase?: boolean;
+    staircaseSteps?: number;
+    roomToAraPct?: number;
     rvolIntraday: number;
     vwap: number;
     distToVwapPct: number;
@@ -468,6 +490,24 @@ export interface CronScanReport {
       autoDecisionSummary: string;
     }>;
   };
+  acquisitionRadar?: Array<{
+    symbol: string;
+    name: string;
+    lastPrice: number;
+    changePct: number;
+    phase: AcquisitionPhase;
+    catalystType: CorporateCatalystType;
+    catalystLabel: string;
+    score: number;
+    totalChecks: number;
+    marketCapTrillionIdr: number | null;
+    insiderPct: number | null;
+    gainFrom52wLowPct: number;
+    volExpansionRatio: number;
+    ema20: number;
+    headline: string;
+    newsTitle: string;
+  }>;
 }
 
 export type IpoDecisionVerdict =
@@ -639,6 +679,7 @@ export interface AutoIpoRadarResponse {
 export type DayTradeGrade = 'SIAP_EKSEKUSI' | 'PANTAU_VWAP' | 'JEBAKAN_FOMO' | 'TIDAK_LAYAK';
 
 export type DayTradeSetupType =
+  | 'STAIRCASE_VWAP'
   | 'BREAKOUT_AWAL'
   | 'PULLBACK_VWAP'
   | 'JEBAKAN_PUCUK'
@@ -689,6 +730,10 @@ export interface DayTradeCandidate {
   rvolIntraday: number;
   intradayValueIdr: number;
   momentum5m: 'MENGUAT' | 'KONSOLIDASI' | 'MELEMAH';
+  isStaircase: boolean;
+  staircaseSteps: number;
+  staircaseLow: number;
+  roomToAraPct: number;
   grade: DayTradeGrade;
   setupType: DayTradeSetupType;
   score: number;
@@ -720,12 +765,84 @@ export interface DayTradeScanResponse {
   ihsgIntraday: DayTradeIhsgStatus | null;
   summary: {
     totalScanned: number;
+    staircaseCount: number;
     readyCount: number;
     watchVwapCount: number;
     trapBlockedCount: number;
     highVelocityCount: number;
   };
   candidates: DayTradeCandidate[];
+}
+
+export type CorporateCatalystType =
+  | 'BACKDOOR_TRANSFORMASI'
+  | 'AKUISISI_PENGENDALI'
+  | 'TENDER_OFFER_NEGOSIASI'
+  | 'RIGHTS_ISSUE_STRATEGIS'
+  | 'RUMOR_KORPORASI';
+
+export type AcquisitionPhase =
+  | 'FASE_AWAL_AKUMULASI'
+  | 'FASE_KONFIRMASI_TREN'
+  | 'SUDAH_TERLAMBAT_EUFORIA'
+  | 'DISTRIBUSI_PASCA_PUNCAK';
+
+export interface AcquisitionNewsItem {
+  title: string;
+  source: string;
+  publishedAt: string;
+  link: string;
+  matchedCatalysts: string[];
+}
+
+export interface AcquisitionCandidate {
+  symbol: string;
+  name: string;
+  sector: string;
+  lastDate: string;
+  lastPrice: number;
+  changePct: number;
+  marketCapTrillionIdr: number | null;
+  insiderPct: number | null;
+  peRatio: number | null;
+  pbvRatio: number | null;
+  roePct: number | null;
+  low52w: number;
+  high52w: number;
+  gainFrom52wLowPct: number;
+  drawdownFrom52wHighPct: number;
+  ema20: number;
+  ema50: number;
+  cmf20: number;
+  volExpansionRatio: number;
+  avgValue20Idr: number;
+  catalystType: CorporateCatalystType;
+  catalystLabel: string;
+  phase: AcquisitionPhase;
+  phaseLabel: string;
+  score: number;
+  totalChecks: number;
+  checks: ConfluenceCheck[];
+  headline: string;
+  riskWarning: string;
+  trailingStopEma20: number;
+  newsCount: number;
+  latestNews: AcquisitionNewsItem[];
+  candles: Candle[];
+}
+
+export interface AcquisitionRadarResponse {
+  scannedAt: string;
+  cached: boolean;
+  stale: boolean;
+  provider: string;
+  summary: {
+    totalDetected: number;
+    earlyPhaseCount: number;
+    confirmationPhaseCount: number;
+    lateOrDistributionCount: number;
+  };
+  candidates: AcquisitionCandidate[];
 }
 
 

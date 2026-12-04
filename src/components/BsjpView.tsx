@@ -25,17 +25,23 @@ export function BsjpView({
   onInspectStock,
   onAddToPortfolio,
 }: BsjpViewProps) {
-  const [showMode, setShowMode] = useState<'QUALIFIED' | 'MOMENTUM' | 'REBOUND' | 'ALL'>('QUALIFIED');
+  const [showMode, setShowMode] = useState<
+    'QUALIFIED' | 'AKUMULASI_DIAM' | 'MOMENTUM' | 'REBOUND' | 'ALL'
+  >('QUALIFIED');
   const [affordableOnly, setAffordableOnly] = useState(false);
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
 
   const sortedStocks = useMemo(() => {
     const gradeRank = { PRIORITAS: 3, KANDIDAT: 2, TIDAK_LAYAK: 1 };
+    const modeRank = { AKUMULASI_DIAM: 3, MOMENTUM: 2, REBOUND_PULLBACK: 1, TIDAK_LAYAK: 0 };
     return [...stocks].sort((a, b) => {
       const gDiff = gradeRank[b.bsjp.grade] - gradeRank[a.bsjp.grade];
       if (gDiff !== 0) return gDiff;
       if (b.bsjp.passedChecks !== a.bsjp.passedChecks) {
         return b.bsjp.passedChecks - a.bsjp.passedChecks;
+      }
+      if (a.bsjp.mode !== b.bsjp.mode) {
+        return modeRank[b.bsjp.mode] - modeRank[a.bsjp.mode];
       }
       return b.bsjp.backtest.winRateNextDayPct - a.bsjp.backtest.winRateNextDayPct;
     });
@@ -45,11 +51,13 @@ export function BsjpView({
     const base =
       showMode === 'QUALIFIED'
         ? sortedStocks.filter((s) => s.bsjp.qualified)
-        : showMode === 'MOMENTUM'
-          ? sortedStocks.filter((s) => s.bsjp.qualified && s.bsjp.mode === 'MOMENTUM')
-          : showMode === 'REBOUND'
-            ? sortedStocks.filter((s) => s.bsjp.qualified && s.bsjp.mode === 'REBOUND_PULLBACK')
-            : sortedStocks;
+        : showMode === 'AKUMULASI_DIAM'
+          ? sortedStocks.filter((s) => s.bsjp.qualified && s.bsjp.mode === 'AKUMULASI_DIAM')
+          : showMode === 'MOMENTUM'
+            ? sortedStocks.filter((s) => s.bsjp.qualified && s.bsjp.mode === 'MOMENTUM')
+            : showMode === 'REBOUND'
+              ? sortedStocks.filter((s) => s.bsjp.qualified && s.bsjp.mode === 'REBOUND_PULLBACK')
+              : sortedStocks;
     return affordableOnly ? base.filter((s) => s.lastClose <= 1500) : base;
   }, [sortedStocks, showMode, affordableOnly]);
 
@@ -65,6 +73,7 @@ export function BsjpView({
   const stats = useMemo(() => {
     const priority = stocks.filter((s) => s.bsjp.grade === 'PRIORITAS');
     const qualified = stocks.filter((s) => s.bsjp.qualified);
+    const silentAccum = qualified.filter((s) => s.bsjp.mode === 'AKUMULASI_DIAM');
     const momentum = qualified.filter((s) => s.bsjp.mode === 'MOMENTUM');
     const rebound = qualified.filter((s) => s.bsjp.mode === 'REBOUND_PULLBACK');
     const withSamples = (qualified.length > 0 ? qualified : stocks).filter(
@@ -84,6 +93,7 @@ export function BsjpView({
     return {
       priorityCount: priority.length,
       qualifiedCount: qualified.length,
+      silentAccumCount: silentAccum.length,
       momentumCount: momentum.length,
       reboundCount: rebound.length,
       avgWinRate,
@@ -112,13 +122,13 @@ export function BsjpView({
       <div className="grid grid-cols-1 divide-y divide-slate-200 border border-slate-200 bg-white sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
         <div className="p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Dual BSJP Prioritas Sore Ini
+            BSJP Trio Prioritas Sore Ini
           </div>
           <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
             {stats.priorityCount} emiten
           </div>
           <div className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
-            {stats.momentumCount} Momentum · {stats.reboundCount} Rebound Merah
+            {stats.silentAccumCount} Akumulasi Diam · {stats.momentumCount} Momentum · {stats.reboundCount} Rebound
           </div>
         </div>
 
@@ -163,17 +173,15 @@ export function BsjpView({
       {/* Overnight Global Risk Context (S&P 500, USD/IDR, US 10Y) */}
       <MacroRadarStrip macroRadar={macroRadar} compactOvernight />
 
-      {/* Dual BSJP Explanation */}
+      {/* Trio BSJP Explanation */}
       <div className="border border-slate-200 bg-white px-5 py-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
         <span className="font-semibold text-slate-900 dark:text-slate-100">
-          Mode Dual BSJP (Momentum &amp; Rebound Anti-IHSG Merah):
+          Mode Trio BSJP (Akumulasi Diam-Diam · Momentum · Rebound IHSG Merah):
         </span>{' '}
-        <span className="font-medium text-slate-800 dark:text-slate-200">Jalur Momentum</span>{' '}
-        menyaring saham yang ditutup kuat dekat harga tertinggi dengan akumulasi CMF/OBV untuk jual cepat pagi 09:00–09:30 WIB. Saat IHSG merah,{' '}
-        <span className="font-medium text-slate-800 dark:text-slate-200">Jalur Rebound Merah</span>{' '}
-        aktif menangkap saham likuid/leader yang terkoreksi sehat (<span className="font-mono">-2% s.d. -7,8%</span>) dekat support EMA20 tanpa panik volume (backtest 6 bulan BEI mencatat WR{' '}
-        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">70,5%</span>{' '}
-        memantul &ge;+1,5% besok pagi–siang). Tetap cek net buy Broker Summary (YP/AK/BK/MG) di sekuritas jam 15:45 WIB.
+        <span className="font-medium text-slate-800 dark:text-slate-200">1) Akumulasi Diam-Diam</span>{' '}
+        menangkap saham yang harganya masih tenang/flat (<span className="font-mono">-1,5% s.d. +2,8%</span>) namun volume sore meledak <span className="font-mono">&ge; 1,8x</span> dengan <span className="font-mono">CMF &ge; +0,12</span> (pola GPRA &amp; FUTR sebelum lonjakan esok hari).{' '}
+        <span className="font-medium text-slate-800 dark:text-slate-200">2) Momentum</span> menyaring penutupan kuat untuk jual cepat 09:00–09:30 WIB.{' '}
+        <span className="font-medium text-slate-800 dark:text-slate-200">3) Rebound Merah</span> aktif menangkap saham likuid terkoreksi sehat dekat EMA20 saat IHSG merah. Tetap cek net buy Broker Summary (YP/AK/BK/MG) jam 15:45 WIB.
       </div>
 
       {/* BSJP Table */}
@@ -181,10 +189,10 @@ export function BsjpView({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Peringkat Mode Dual BSJP (Beli Sore Jual Pagi–Siang)
+              Peringkat Mode Trio BSJP (Beli Sore Jual Pagi–Siang)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Klik baris emiten untuk melihat audit 7 syarat Momentum / Rebound Merah, jejak bandar, dan tingkat guyuran sore (Fade H+1).
+              Klik baris emiten untuk melihat audit 7 syarat Akumulasi Diam / Momentum / Rebound Merah, jejak bandar, dan tingkat guyuran sore (Fade H+1).
             </p>
           </div>
 
@@ -212,6 +220,17 @@ export function BsjpView({
                 }`}
               >
                 Layak ({stats.qualifiedCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMode('AKUMULASI_DIAM')}
+                className={`rounded px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  showMode === 'AKUMULASI_DIAM'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Akumulasi Diam ({stats.silentAccumCount})
               </button>
               <button
                 type="button"
@@ -323,18 +342,24 @@ export function BsjpView({
                         <div
                           className={`font-semibold ${
                             bsjp.grade === 'PRIORITAS'
-                              ? bsjp.mode === 'REBOUND_PULLBACK'
-                                ? 'text-indigo-700 dark:text-indigo-400'
-                                : 'text-emerald-700 dark:text-emerald-400'
+                              ? bsjp.mode === 'AKUMULASI_DIAM'
+                                ? 'text-teal-700 dark:text-teal-400'
+                                : bsjp.mode === 'REBOUND_PULLBACK'
+                                  ? 'text-indigo-700 dark:text-indigo-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
                               : bsjp.grade === 'KANDIDAT'
                                 ? 'text-amber-700 dark:text-amber-400'
                                 : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
                           {bsjp.qualified
-                            ? `${bsjp.mode === 'REBOUND_PULLBACK' ? 'Rebound Merah' : 'Momentum'} · ${
-                                bsjp.grade === 'PRIORITAS' ? 'Prioritas' : 'Kandidat'
-                              }`
+                            ? `${
+                                bsjp.mode === 'AKUMULASI_DIAM'
+                                  ? 'Akumulasi Diam'
+                                  : bsjp.mode === 'REBOUND_PULLBACK'
+                                    ? 'Rebound Merah'
+                                    : 'Momentum'
+                              } · ${bsjp.grade === 'PRIORITAS' ? 'Prioritas' : 'Kandidat'}`
                             : 'Tidak Layak'}{' '}
                           <span className="font-mono font-normal">
                             ({bsjp.passedChecks}/{bsjp.totalChecks})
@@ -443,18 +468,22 @@ export function BsjpView({
                   {activeStock.name} · {activeStock.sector} ·{' '}
                   <span
                     className={`font-semibold ${
-                      activeStock.bsjp.mode === 'REBOUND_PULLBACK'
-                        ? 'text-indigo-700 dark:text-indigo-400'
-                        : activeStock.bsjp.mode === 'MOMENTUM'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-slate-500 dark:text-slate-400'
+                      activeStock.bsjp.mode === 'AKUMULASI_DIAM'
+                        ? 'text-teal-700 dark:text-teal-400'
+                        : activeStock.bsjp.mode === 'REBOUND_PULLBACK'
+                          ? 'text-indigo-700 dark:text-indigo-400'
+                          : activeStock.bsjp.mode === 'MOMENTUM'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    {activeStock.bsjp.mode === 'REBOUND_PULLBACK'
-                      ? 'Mode Rebound Merah (Anti-IHSG Merah)'
-                      : activeStock.bsjp.mode === 'MOMENTUM'
-                        ? 'Mode Momentum Smart-Money'
-                        : 'Belum Lolos Mode Dual'}
+                    {activeStock.bsjp.mode === 'AKUMULASI_DIAM'
+                      ? 'Mode Akumulasi Diam-Diam (Pola GPRA/FUTR)'
+                      : activeStock.bsjp.mode === 'REBOUND_PULLBACK'
+                        ? 'Mode Rebound Merah (Anti-IHSG Merah)'
+                        : activeStock.bsjp.mode === 'MOMENTUM'
+                          ? 'Mode Momentum Smart-Money'
+                          : 'Belum Lolos Mode Trio'}
                   </span>
                 </span>
               </div>
@@ -491,9 +520,11 @@ export function BsjpView({
                   Basis Data Backtest Pola 6 Bulan ({activeStock.symbol})
                 </h4>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {activeStock.bsjp.mode === 'REBOUND_PULLBACK'
-                    ? `Dihitung langsung dari seluruh hari bursa 6 bulan terakhir saat ${activeStock.symbol} terkoreksi sehat (-2% s.d. -7,8%) dekat support EMA20 tanpa panik volume.`
-                    : `Dihitung langsung dari seluruh hari bursa 6 bulan terakhir saat ${activeStock.symbol} mencetak penutupan kuat (+1,8%+, CLV ≥ 70%, Vol ≥ 1,2x).`}
+                  {activeStock.bsjp.mode === 'AKUMULASI_DIAM'
+                    ? `Dihitung langsung dari seluruh hari bursa 6 bulan terakhir saat ${activeStock.symbol} harganya tenang (-1,5% s.d. +2,8%) tetapi volume melonjak ≥ 1,8x (akumulasi diam-diam).`
+                    : activeStock.bsjp.mode === 'REBOUND_PULLBACK'
+                      ? `Dihitung langsung dari seluruh hari bursa 6 bulan terakhir saat ${activeStock.symbol} terkoreksi sehat (-2% s.d. -7,8%) dekat support EMA20 tanpa panik volume.`
+                      : `Dihitung langsung dari seluruh hari bursa 6 bulan terakhir saat ${activeStock.symbol} mencetak penutupan kuat (+1,8%+, CLV ≥ 70%, Vol ≥ 1,2x).`}
                 </p>
 
                 <dl className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-3 dark:border-slate-800">
@@ -639,9 +670,11 @@ export function BsjpView({
             <div className="p-6 lg:col-span-6">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {activeStock.bsjp.mode === 'REBOUND_PULLBACK'
-                    ? 'Audit 7 Syarat BSJP Rebound Merah (Anti-IHSG Merah)'
-                    : 'Audit 7 Syarat Smart-Money BSJP Momentum'}
+                  {activeStock.bsjp.mode === 'AKUMULASI_DIAM'
+                    ? 'Audit 7 Syarat BSJP Akumulasi Diam-Diam (Pola GPRA/FUTR)'
+                    : activeStock.bsjp.mode === 'REBOUND_PULLBACK'
+                      ? 'Audit 7 Syarat BSJP Rebound Merah (Anti-IHSG Merah)'
+                      : 'Audit 7 Syarat Smart-Money BSJP Momentum'}
                 </h4>
                 <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
                   {activeStock.bsjp.passedChecks}/{activeStock.bsjp.totalChecks} terpenuhi

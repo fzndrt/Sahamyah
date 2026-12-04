@@ -283,20 +283,24 @@ export async function fetchUniverseFundamentals(
       map.set(row.symbol.toUpperCase(), mapQuoteToBaseFundamental(row));
     }
 
-    // Select top ~34 value/quality candidates to enrich with DER, NPM, OPM, FCF, real ROE
+    // Select top ~46 value/growth/multi-bagger candidates to enrich with DER, NPM, OPM, Revenue/Earnings Growth, FCF
     const shortlist = Array.from(map.entries())
       .filter(([, f]) => {
-        return (
+        const valueOrGrowth =
           f.peRatio !== null &&
           f.peRatio > 0 &&
-          f.peRatio <= 20 &&
+          f.peRatio <= 30 &&
           f.roePct !== null &&
-          f.roePct >= 11 &&
-          (f.marketCapIdr ?? 0) >= 2_000_000_000_000
-        );
+          f.roePct >= 8 &&
+          (f.marketCapIdr ?? 0) >= 400_000_000_000;
+        const nearHighMomentum =
+          f.discountFrom52wHighPct !== null &&
+          f.discountFrom52wHighPct <= 20 &&
+          (f.marketCapIdr ?? 0) >= 400_000_000_000;
+        return valueOrGrowth || nearHighMomentum;
       })
-      .sort((a, b) => (b[1].roePct ?? 0) - (a[1].roePct ?? 0))
-      .slice(0, 34);
+      .sort((a, b) => (b[1].roePct ?? -999) - (a[1].roePct ?? -999))
+      .slice(0, 46);
 
     // Enrich in parallel batches of 12 (~350-500ms total)
     for (let i = 0; i < shortlist.length; i += 12) {

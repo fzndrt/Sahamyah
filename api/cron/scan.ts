@@ -2,6 +2,7 @@ import { executeCronScan, verifyCronAuthorization } from '../../shared/idxFetche
 
 interface VercelReq {
   method?: string;
+  query?: Record<string, string | string[] | undefined>;
   headers: Record<string, string | string[] | undefined>;
 }
 
@@ -25,7 +26,14 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   try {
-    const report = await executeCronScan(true);
+    const rawMode = Array.isArray(req.query?.mode) ? req.query?.mode[0] : req.query?.mode;
+    const rawForceDaily = Array.isArray(req.query?.forceDaily)
+      ? req.query?.forceDaily[0]
+      : req.query?.forceDaily;
+    const mode = rawMode === 'intraday' ? 'intraday' : 'full';
+    const forceDaily = rawForceDaily === '1' || rawForceDaily === 'true';
+
+    const report = await executeCronScan({ mode, forceDaily });
     res.status(200).json(report);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Gagal menjalankan cron scan IDX';

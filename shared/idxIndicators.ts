@@ -16,6 +16,7 @@ import type {
   MacroRadarSummary,
   ManipulationRisk,
   MultiBaggerAnalysis,
+  MultiBaggerFundamentalProfile,
   MultiBaggerStage,
   SignalStatus,
   StockAnalysis,
@@ -339,6 +340,80 @@ export function runBsjpReboundBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
       (ret5dPrior >= 4.5 || avgRange10 >= 4.2) &&
       volRatio <= 1.8
     ) {
+      sampleCount++;
+      const nextHighPct = ((next.high - cur.close) / cur.close) * 100;
+      const nextLowPct = ((next.low - cur.close) / cur.close) * 100;
+      const nextClosePct = ((next.close - cur.close) / cur.close) * 100;
+      sumNextHighPct += nextHighPct;
+      sumNextLowPct += nextLowPct;
+      sumNextClosePct += nextClosePct;
+      if (nextHighPct >= 1.5) wins++;
+      if (next.open > cur.close) gapUps++;
+      if (nextClosePct <= 0) fadedRed++;
+    }
+  }
+
+  if (sampleCount === 0) {
+    return {
+      sampleCount: 0,
+      winRateNextDayPct: 0,
+      gapUpRatePct: 0,
+      avgNextHighPct: 0,
+      avgNextLowPct: 0,
+      avgNextClosePct: 0,
+      morningFadeRatePct: 0,
+    };
+  }
+
+  return {
+    sampleCount,
+    winRateNextDayPct: Number(((wins / sampleCount) * 100).toFixed(1)),
+    gapUpRatePct: Number(((gapUps / sampleCount) * 100).toFixed(1)),
+    avgNextHighPct: Number((sumNextHighPct / sampleCount).toFixed(2)),
+    avgNextLowPct: Number((sumNextLowPct / sampleCount).toFixed(2)),
+    avgNextClosePct: Number((sumNextClosePct / sampleCount).toFixed(2)),
+    morningFadeRatePct: Number(((fadedRed / sampleCount) * 100).toFixed(1)),
+  };
+}
+
+/**
+ * 6-Month Empirical Backtest for Silent Accumulation BSJP (ala GPRA & FUTR):
+ * Quiet/flat price (-1.5% to +2.8%) near/above EMA20 while volume spikes >= 1.6x
+ * and candle closes in upper half (CLV >= 45%).
+ */
+function runBsjpSilentAccumBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
+  let sampleCount = 0;
+  let wins = 0;
+  let gapUps = 0;
+  let fadedRed = 0;
+  let sumNextHighPct = 0;
+  let sumNextLowPct = 0;
+  let sumNextClosePct = 0;
+
+  for (let i = 20; i < raw.length - 1; i++) {
+    const cur = raw[i];
+    const prev = raw[i - 1];
+    const next = raw[i + 1];
+    if (prev.close <= 0 || cur.close <= 0) continue;
+
+    const dayPct = ((cur.close - prev.close) / prev.close) * 100;
+    if (dayPct < -1.5 || dayPct > 2.8) continue;
+
+    const range = cur.high - cur.low;
+    const clv = range > 0 ? (cur.close - cur.low) / range : 0.5;
+    if (clv < 0.45) continue;
+
+    let volSum20 = 0;
+    let closeSum20 = 0;
+    for (let j = i - 20; j < i; j++) {
+      volSum20 += raw[j].volume;
+      closeSum20 += raw[j].close;
+    }
+    const avgVol20 = volSum20 / 20;
+    const ma20 = closeSum20 / 20;
+    const volRatio = avgVol20 > 0 ? cur.volume / avgVol20 : 0;
+
+    if (volRatio >= 1.6 && cur.close >= ma20 * 0.98) {
       sampleCount++;
       const nextHighPct = ((next.high - cur.close) / cur.close) * 100;
       const nextLowPct = ((next.low - cur.close) / cur.close) * 100;
@@ -1171,6 +1246,49 @@ export function analyzeStock(
   const mbSafeLiquidityOk =
     !thinLiquidity && !pennyOrFcaRisk && manipulationRisk !== 'TINGGI' && exitUrgency === 'AMAN';
 
+  // Financial Statement Deep Audit for Multi-Bagger (distinguishing Fundamental Super-Runner vs Speculative MGLV-style run)
+  const f = options?.fundamentals ?? null;
+  const isBankSector = /bank|keuangan/i.test(sector);
+  const mbProfitOk =
+    f !== null &&
+    ((f.epsTtm !== null && f.epsTtm > 0 && f.roePct !== null && f.roePct >= 10) ||
+      (f.peRatio !== null && f.peRatio > 0 && f.peRatio <= 28 && (f.netMarginPct ?? 0) >= 8));
+  const mbValuationAndHealthOk =
+    f !== null &&
+    (f.pbvRatio === null || f.pbvRatio <= 6.5) &&
+    (isBankSector || f.derRatio === null || f.derRatio <= 1.5) &&
+    (f.revenueGrowthPct === null || f.revenueGrowthPct > -15);
+  const mbLossOrBubble =
+    f !== null &&
+    ((f.epsTtm !== null && f.epsTtm <= 0) ||
+      (f.roePct !== null && f.roePct < 0) ||
+      (f.pbvRatio !== null && f.pbvRatio > 15));
+
+  let fundamentalProfile: MultiBaggerFundamentalProfile = 'DATA_TERBATAS';
+  let financialAuditSummary =
+    'Data laporan keuangan belum lengkap — perlakukan sebagai murni teknikal & wajib Trailing Stop EMA20.';
+
+  if (f !== null) {
+    if (mbProfitOk && mbValuationAndHealthOk && !mbLossOrBubble) {
+      fundamentalProfile = 'SUPER_RUNNER_FUNDAMENTAL';
+      financialAuditSummary = `Laporan Keuangan Kuat: ROE ${f.roePct?.toFixed(1) ?? '-'}% · PER ${f.peRatio?.toFixed(1) ?? '-'}x · PBV ${f.pbvRatio?.toFixed(2) ?? '-'}x${
+        f.derRatio !== null && !isBankSector ? ` · DER ${f.derRatio.toFixed(2)}x` : ''
+      }${f.netMarginPct !== null ? ` · NPM ${f.netMarginPct.toFixed(1)}%` : ''}${
+        f.revenueGrowthPct !== null ? ` · Omzet ${f.revenueGrowthPct >= 0 ? '+' : ''}${f.revenueGrowthPct.toFixed(1)}%` : ''
+      } — kenaikan jangka menengah ditopang laba nyata.`;
+    } else if (mbLossOrBubble || !mbProfitOk) {
+      fundamentalProfile = 'SPEKULATIF_POLA_MGLV';
+      financialAuditSummary = `Pola Spekulatif (Ala MGLV): ${
+        f.epsTtm !== null && f.epsTtm <= 0 ? `EPS negatif (${f.epsTtm.toFixed(1)})` : `ROE ${f.roePct?.toFixed(1) ?? '-'}%`
+      } · PBV ${f.pbvRatio?.toFixed(2) ?? '-'}x${
+        f.netMarginPct !== null ? ` · NPM ${f.netMarginPct.toFixed(1)}%` : ''
+      }. Kenaikan digerakkan akumulasi/suplai ketat, bukan laba — WAJIB kawal Trailing Stop EMA20 agar tidak nyangkut pasca-puncak!`;
+    } else {
+      fundamentalProfile = 'SUPER_RUNNER_FUNDAMENTAL';
+      financialAuditSummary = `Fundamental Cukup Sehat: PER ${f.peRatio?.toFixed(1) ?? '-'}x · PBV ${f.pbvRatio?.toFixed(2) ?? '-'}x · ROE ${f.roePct?.toFixed(1) ?? '-'}% — pantau rilis kuartal terbaru.`;
+    }
+  }
+
   const mbSymptoms: ConfluenceCheck[] = [
     {
       label: '1. Struktur Stage-2 (Di Atas EMA 20/50 & Dekat Puncak 6B)',
@@ -1207,30 +1325,59 @@ export function analyzeStock(
         ? `Likuiditas Rp ${(avgValue20Idr / 1e9).toFixed(1)} M/hari · Bebas jebakan & breakdown.`
         : manipulationFlags[0] || 'Belum memenuhi syarat likuiditas aman / bebas sinyal keluar.',
     },
+    {
+      label: '7. Audit Laporan Keuangan: Profitabilitas Nyata (EPS > 0 & ROE >= 10%)',
+      passed: mbProfitOk,
+      detail: f
+        ? `EPS Rp ${f.epsTtm?.toFixed(1) ?? 'N/A'} · ROE ${f.roePct?.toFixed(1) ?? 'N/A'}% · Net Margin ${f.netMarginPct?.toFixed(1) ?? 'N/A'}%`
+        : 'Data laporan keuangan belum tersedia.',
+    },
+    {
+      label: '8. Audit Neraca & Valuasi Non-Bubble (DER <= 1,5x & PBV <= 6,5x)',
+      passed: mbValuationAndHealthOk && !mbLossOrBubble,
+      detail: f
+        ? `PBV ${f.pbvRatio?.toFixed(2) ?? 'N/A'}x · PER ${f.peRatio?.toFixed(1) ?? 'N/A'}x · DER ${
+            isBankSector ? 'Bank (N/A)' : f.derRatio !== null ? `${f.derRatio.toFixed(2)}x` : 'N/A'
+          }${f.revenueGrowthPct !== null ? ` · Omzet ${f.revenueGrowthPct >= 0 ? '+' : ''}${f.revenueGrowthPct.toFixed(1)}%` : ''}`
+        : 'Data valuasi & neraca belum tersedia.',
+    },
   ];
 
+  const mbTechScore = mbSymptoms.slice(0, 6).filter((s) => s.passed).length;
   const mbScore = mbSymptoms.filter((s) => s.passed).length;
   let mbStage: MultiBaggerStage = 'TIDAK';
   let mbHeadline = 'Belum menunjukkan gejala akumulasi Stage-2 multi-bagger.';
   let mbTrailingStrategy =
     'Tunggu pembentukan base akumulasi yang rapi di atas EMA 20/50 sebelum masuk.';
 
-  if (mbSafeLiquidityOk && mbScore >= 5 && mbStage2Ok && mbAccumulationOk) {
+  const profilePrefix =
+    fundamentalProfile === 'SUPER_RUNNER_FUNDAMENTAL'
+      ? 'Super-Runner Fundamental'
+      : fundamentalProfile === 'SPEKULATIF_POLA_MGLV'
+        ? 'Spekulatif Pola MGLV (Non-Fundamental)'
+        : 'Stage-2 Teknikal';
+
+  if (mbSafeLiquidityOk && mbTechScore >= 5 && mbStage2Ok && mbAccumulationOk) {
     mbStage = 'SIAP_BREAKOUT';
     mbHeadline =
       distToPivotPct >= -1.5
-        ? `Gejala Markup Stage-2 Aktif (${mbScore}/6) — Tembus/Uji Pivot Rp ${pivotPrice.toLocaleString('id-ID')} + Akumulasi Paus`
-        : `Siap Breakout Stage-2 (${mbScore}/6) — Akumulasi Kuat Menuju Pivot Rp ${pivotPrice.toLocaleString('id-ID')}`;
-    mbTrailingStrategy = `Jangan jual habis di +5%: pasang Cut Loss awal ketat Rp ${roundToBeiTick(Math.min(support10, ema20 - atr14 * 1.1), 'floor').toLocaleString('id-ID')}. Jika naik +15–20%, amankan 30% modal lalu kawal 70% sisa posisi pakai Trailing Stop EMA 20 (Rp ${Math.round(ema20).toLocaleString('id-ID')}) / EMA 50 agar tetap ikut tren besar jika lanjut ratusan persen.`;
-  } else if (mbSafeLiquidityOk && mbScore >= 4 && mbAccumulationOk) {
+        ? `${profilePrefix} (${mbScore}/8) — Tembus/Uji Pivot Rp ${pivotPrice.toLocaleString('id-ID')} + Akumulasi Paus`
+        : `${profilePrefix} (${mbScore}/8) — Siap Breakout Menuju Pivot Rp ${pivotPrice.toLocaleString('id-ID')}`;
+    mbTrailingStrategy = `Jangan jual habis di +5%: pasang Cut Loss awal ketat Rp ${roundToBeiTick(Math.min(support10, ema20 - atr14 * 1.1), 'floor').toLocaleString('id-ID')}. Jika naik +15–20%, amankan 30% modal lalu kawal 70% sisa posisi pakai Trailing Stop EMA 20 (Rp ${Math.round(ema20).toLocaleString('id-ID')}) / EMA 50.${
+      fundamentalProfile === 'SPEKULATIF_POLA_MGLV'
+        ? ' PERINGATAN MGLV: Karena laporan keuangan lemah/mahal, WAJIB keluar total jika tutup di bawah EMA20!'
+        : ''
+    }`;
+  } else if (mbSafeLiquidityOk && mbTechScore >= 4 && mbAccumulationOk) {
     mbStage = 'BASE_AKUMULASI';
-    mbHeadline = `Fase Base Akumulasi Tersembunyi (${mbScore}/6) — Suplai Mengering & Arus Dana Masuk`;
-    mbTrailingStrategy = `Masukkan ke pantauan pra-ledakan. Cicil bertahap dekat EMA 20 atau tunggu konfirmasi tembus pivot Rp ${pivotPrice.toLocaleString('id-ID')} dengan volume >= 1.5x.`;
+    mbHeadline = `${profilePrefix} · Base Akumulasi (${mbScore}/8) — Suplai Mengering & Dana Masuk`;
+    mbTrailingStrategy = `Masukkan ke pantauan pra-ledakan jangka menengah. Cicil bertahap dekat EMA 20 atau tunggu konfirmasi tembus pivot Rp ${pivotPrice.toLocaleString('id-ID')} dengan volume >= 1,5x.`;
   }
 
   const multiBagger: MultiBaggerAnalysis = {
     isCandidate: mbStage !== 'TIDAK',
     stage: mbStage,
+    fundamentalProfile,
     score: mbScore,
     totalSymptoms: mbSymptoms.length,
     upDownVolumeRatio15d,
@@ -1238,6 +1385,13 @@ export function analyzeStock(
     recoveryFrom6mLowPct: Number(recoveryFrom6mLowPct.toFixed(1)),
     pivotPrice,
     obvBreakout,
+    peRatio: f?.peRatio ?? null,
+    pbvRatio: f?.pbvRatio ?? null,
+    roePct: f?.roePct ?? null,
+    derRatio: f?.derRatio ?? null,
+    netMarginPct: f?.netMarginPct ?? null,
+    revenueGrowthPct: f?.revenueGrowthPct ?? null,
+    financialAuditSummary,
     headline: mbHeadline,
     trailingStrategy: mbTrailingStrategy,
     symptoms: mbSymptoms,
@@ -1523,6 +1677,112 @@ export function analyzeStock(
           : `BSJP Rebound Merah Kandidat (${rebPassed}/7) — Diskon ${changePct.toFixed(1)}% Dekat EMA20`;
       finalExecutionRule =
         'Jalur Anti-IHSG Merah: Beli cicil sore 15:40–15:50 WIB saat harga stabil (tidak jebol low harian di pre-closing) dan Broker Summary tidak distribusi masif. Jual di pantulan pagi–siang besok (09:00–11:30 WIB) dan disiplin Cut Loss jika jebol di bawah support pagi.';
+    }
+  }
+
+  // --- Jalur 3: BSJP Akumulasi Diam-Diam (Silent Accumulation ala GPRA & FUTR) ---
+  // Catches liquid stocks with calm/flat price (-1.5% to +2.8%) near/above EMA20
+  // while volume suddenly surges >= 1.8x with strong positive institutional money flow (CMF >= +0.12).
+  if (
+    !bsjpQualified &&
+    last.close > 50 &&
+    (avgValue20Idr >= 4_000_000_000 || last.close * last.volume >= 8_000_000_000) &&
+    changePct >= -1.5 &&
+    changePct <= 2.8 &&
+    volumeRatio >= 1.75
+  ) {
+    const silentBacktest = runBsjpSilentAccumBacktest(raw);
+    const silLiquidityOk =
+      last.close > 50 && (avgValue20Idr >= 4_000_000_000 || last.close * last.volume >= 8_000_000_000);
+    const silCalmPriceOk = changePct >= -1.5 && changePct <= 2.8;
+    const silVolSurgeOk = volumeRatio >= 1.8;
+    const silStrongCmfOk = cmf20 >= 0.12 && obvTrend !== 'Distribusi';
+    const silBaseCloseOk = closeLocationValue >= 0.45 && last.close >= ema20 * 0.985;
+    const silSafeZoneOk = rsi14 <= 70 && !bullTrap && manipulationRisk !== 'TINGGI';
+    const silConfirmOk =
+      (silentBacktest.sampleCount >= 2 && silentBacktest.winRateNextDayPct >= 55) ||
+      (cmf20 >= 0.18 && volumeRatio >= 2.1);
+
+    const silentChecks: ConfluenceCheck[] = [
+      {
+        label: '1. Likuid & Non-FCA (Avg >= Rp 4 M/hari atau Transaksi Hari Ini >= Rp 8 M)',
+        passed: silLiquidityOk,
+        detail: `Harga Rp ${last.close.toLocaleString('id-ID')} · Transaksi hari ini Rp ${((last.close * last.volume) / 1e9).toFixed(1)} M (Avg Rp ${(avgValue20Idr / 1e9).toFixed(1)} M).`,
+      },
+      {
+        label: '2. Harga Masih Tenang di Base (-1,5% s/d +2,8%, Belum Terbang FOMO)',
+        passed: silCalmPriceOk,
+        detail: `Perubahan hari ini ${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}% — uang besar masuk diam-diam sebelum harga ditarik besok.`,
+      },
+      {
+        label: '3. Lonjakan Volume Tersembunyi (Vol >= 1,8x MA20)',
+        passed: silVolSurgeOk,
+        detail: `Volume hari ini meledak ${volumeRatio.toFixed(2)}x rata-rata 20 hari (jejak penyerapan besar ala GPRA/FUTR).`,
+      },
+      {
+        label: '4. Arus Uang Institusi / Bandar Kuat (CMF >= +0,12 & OBV Non-Distribusi)',
+        passed: silStrongCmfOk,
+        detail: `CMF(20) ${cmf20 >= 0 ? '+' : ''}${cmf20.toFixed(2)} · OBV ${obvTrend}.`,
+      },
+      {
+        label: '5. Penutupan Solid di Atas/Dekat EMA 20 (CLV >= 45%)',
+        passed: silBaseCloseOk,
+        detail: `CLV ${Math.round(closeLocationValue * 100)}% · Jarak EMA 20: ${distanceToEma20Pct >= 0 ? '+' : ''}${distanceToEma20Pct.toFixed(1)}%.`,
+      },
+      {
+        label: '6. Anti-Overbought & Bebas Bull Trap (RSI <= 70)',
+        passed: silSafeZoneOk,
+        detail: `RSI(14) ${rsi14.toFixed(1)} · Risiko jebakan ${manipulationRisk}.`,
+      },
+      {
+        label: '7. Konfirmasi Daya Serap / Rekam Jejak 6B (WR >= 55% atau CMF >= +0,18 & Vol >= 2,1x)',
+        passed: silConfirmOk,
+        detail:
+          silentBacktest.sampleCount > 0
+            ? `${silentBacktest.sampleCount} sampel 6B: Win Rate >=+1,5% ${silentBacktest.winRateNextDayPct.toFixed(0)}% · Avg High +${silentBacktest.avgNextHighPct.toFixed(2)}%`
+            : `Konfirmasi serapan kuat langsung (CMF +${cmf20.toFixed(2)}, Vol ${volumeRatio.toFixed(1)}x).`,
+      },
+    ];
+
+    const silPassed = silentChecks.filter((c) => c.passed).length;
+
+    if (
+      silLiquidityOk &&
+      silCalmPriceOk &&
+      silVolSurgeOk &&
+      silStrongCmfOk &&
+      silBaseCloseOk &&
+      silSafeZoneOk &&
+      silPassed >= 6
+    ) {
+      const silTp1Pct = Math.min(5.0, Math.max(2.8, silentBacktest.avgNextHighPct * 0.85 || 3.5));
+      const silTp2Pct = Math.min(9.5, Math.max(silTp1Pct + 2.5, silentBacktest.avgNextHighPct * 1.35 || 6.5));
+      const silTp1 = roundToBeiTick(entryClose * (1 + silTp1Pct / 100), 'ceil');
+      const silTp2 = roundToBeiTick(Math.max(silTp1 * 1.02, entryClose * (1 + silTp2Pct / 100)), 'ceil');
+      const silCl = roundToBeiTick(Math.min(entryClose * 0.972, last.low * 0.99), 'floor');
+
+      bsjpQualified = true;
+      bsjpMode = 'AKUMULASI_DIAM';
+      bsjpGrade = silPassed === 7 ? 'PRIORITAS' : 'KANDIDAT';
+      finalBsjpChecks = silentChecks;
+      finalBsjpPassed = silPassed;
+      finalBsjpBacktest = silentBacktest;
+      finalBsjpPlan = {
+        entryClose,
+        morningTp1: silTp1,
+        morningTp2: silTp2,
+        morningCutLoss: silCl,
+        riskPct: Number((((entryClose - silCl) / entryClose) * 100).toFixed(2)),
+        rewardTp1Pct: Number((((silTp1 - entryClose) / entryClose) * 100).toFixed(2)),
+      };
+      finalBandarSignal = 'AKUMULASI_KUAT';
+      finalBandarNote = `Akumulasi Diam-Diam ala GPRA/FUTR: harga dijaga tenang (${changePct >= 0 ? '+' : ''}${changePct.toFixed(1)}%) sementara volume meledak ${volumeRatio.toFixed(2)}x & CMF +${cmf20.toFixed(2)}. Cek Broker Summary jam 15:45 WIB (pastikan Top 1–3 Buyer net buy terpusat, bukan tektok di broker sama).`;
+      bsjpHeadline =
+        bsjpGrade === 'PRIORITAS'
+          ? `BSJP Akumulasi Diam-Diam Prioritas (${silPassed}/7) — Vol ${volumeRatio.toFixed(1)}x · CMF +${cmf20.toFixed(2)} (Ala GPRA/FUTR)`
+          : `BSJP Akumulasi Diam-Diam Kandidat (${silPassed}/7) — Harga Tenang + Serapan Volume ${volumeRatio.toFixed(1)}x`;
+      finalExecutionRule =
+        'Jalur Akumulasi Diam-Diam (Ala GPRA/FUTR): Verifikasi Broker Summary sekuritas jam 15:45 WIB (pastikan Top Buyer terpusat & bukan tektok). Beli bertahap 15:45–15:50 WIB, jual 50% di TP1 besok pagi–siang dan kawal sisanya dengan Trailing Stop jika lanjut breakout besar.';
     }
   }
 

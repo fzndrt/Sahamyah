@@ -11,7 +11,11 @@ import {
   scanIdxMarket,
   verifyCronAuthorization,
 } from './shared/idxFetcher.ts';
-import { scanIntradayDayTrade } from './shared/idxDayTrade.ts';
+import {
+  auditSingleAcquisitionCandidate,
+  discoverAcquisitionCandidates,
+} from './shared/idxAcquisitionRadar.ts';
+import { auditCustomDayTradeSymbols, scanIntradayDayTrade } from './shared/idxDayTrade.ts';
 import { discoverAndAnalyzeIpos } from './shared/idxIpoRadar.ts';
 import { fetchStockSentiment } from './shared/idxSentiment.ts';
 
@@ -129,8 +133,41 @@ async function startServer() {
     }
   });
 
+  app.get('/api/market/acquisition-radar', async (req, res) => {
+    try {
+      const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : '';
+      if (rawSymbol) {
+        const candidate = await auditSingleAcquisitionCandidate(rawSymbol);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ candidate });
+        return;
+      }
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await discoverAcquisitionCandidates(force);
+      res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=600');
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal memindai radar dini akuisisi / backdoor BEI';
+      res.status(400).json({ error: message });
+    }
+  });
+
   app.get('/api/market/daytrade', async (req, res) => {
     try {
+      const rawSymbols = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+      const customList = rawSymbols
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (customList.length > 0) {
+        const result = await auditCustomDayTradeSymbols(customList);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(result);
+        return;
+      }
+
       const force = req.query.refresh === '1' || req.query.refresh === 'true';
       const result = await scanIntradayDayTrade(force);
       res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
@@ -151,7 +188,9 @@ async function startServer() {
     }
 
     try {
-      const report = await executeCronScan(true);
+      const mode = req.query.mode === 'intraday' ? 'intraday' : 'full';
+      const forceDaily = req.query.forceDaily === '1' || req.query.forceDaily === 'true';
+      const report = await executeCronScan({ mode, forceDaily });
       res.json(report);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal menjalankan cron scan IDX';

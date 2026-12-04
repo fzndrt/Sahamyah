@@ -429,11 +429,11 @@ export function StockDetailPanel({
             )}
           </div>
 
-          {/* Stage-2 Multi-Bagger & Institutional Accumulation Symptoms */}
+          {/* Stage-2 Multi-Bagger & Deep Financial Statement Audit */}
           <div className="p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Radar Multi-Bagger (6 Gejala Akumulasi Stage-2)
+                Radar Multi-Bagger (Audit Laporan Keuangan &amp; Akumulasi Stage-2)
               </h3>
               <span
                 className={`font-mono text-xs font-semibold tabular-nums ${
@@ -454,8 +454,25 @@ export function StockDetailPanel({
             </div>
 
             <div className="mt-3 border border-slate-200 bg-slate-50/70 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                {multiBagger.headline}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {multiBagger.headline}
+                </div>
+                <span
+                  className={`font-semibold ${
+                    multiBagger.fundamentalProfile === 'SUPER_RUNNER_FUNDAMENTAL'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : multiBagger.fundamentalProfile === 'SPEKULATIF_POLA_MGLV'
+                        ? 'text-red-700 dark:text-red-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {multiBagger.fundamentalProfile === 'SUPER_RUNNER_FUNDAMENTAL'
+                    ? 'Profil: Super-Runner Fundamental'
+                    : multiBagger.fundamentalProfile === 'SPEKULATIF_POLA_MGLV'
+                      ? 'Profil: Spekulatif Pola MGLV (Non-Fundamental)'
+                      : 'Profil: Data Laporan Keuangan Terbatas'}
+                </span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
                 <span>Pivot 60H: {formatRp(multiBagger.pivotPrice)}</span>
@@ -464,6 +481,10 @@ export function StockDetailPanel({
                 <span aria-hidden="true">·</span>
                 <span>Dari 6M High: {multiBagger.distanceFrom6mHighPct.toFixed(1)}%</span>
               </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+                <strong className="text-slate-900 dark:text-slate-100">Audit Laporan Keuangan:</strong>{' '}
+                {multiBagger.financialAuditSummary}
+              </p>
               <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
                 <strong className="text-slate-800 dark:text-slate-200">Strategi Hold Besar:</strong>{' '}
                 {multiBagger.trailingStrategy}

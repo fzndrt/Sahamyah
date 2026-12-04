@@ -1,4 +1,4 @@
-import { scanIntradayDayTrade } from '../../shared/idxDayTrade.ts';
+import { auditCustomDayTradeSymbols, scanIntradayDayTrade } from '../../shared/idxDayTrade.ts';
 
 interface VercelReq {
   method?: string;
@@ -18,6 +18,21 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   try {
+    const rawSymbols = Array.isArray(req.query.symbols)
+      ? req.query.symbols.join(',')
+      : req.query.symbols ?? '';
+    const customList = rawSymbols
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (customList.length > 0) {
+      const result = await auditCustomDayTradeSymbols(customList);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(result);
+      return;
+    }
+
     const force = req.query.refresh === '1' || req.query.refresh === 'true';
     const result = await scanIntradayDayTrade(force);
     res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');

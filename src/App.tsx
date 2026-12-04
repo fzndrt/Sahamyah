@@ -1,6 +1,7 @@
 import {
   Activity,
   Briefcase,
+  Building2,
   Clock,
   Landmark,
   Menu,
@@ -19,6 +20,7 @@ import type {
   PortfolioPosition,
   StockAnalysis,
 } from '../shared/idxTypes.ts';
+import { AcquisitionRadarView } from './components/AcquisitionRadarView.tsx';
 import { BsjpView } from './components/BsjpView.tsx';
 import { BuffettValueView } from './components/BuffettValueView.tsx';
 import { DayTradeView } from './components/DayTradeView.tsx';
@@ -28,7 +30,16 @@ import { IpoRadarView } from './components/IpoRadarView.tsx';
 import { PortfolioRiskView } from './components/PortfolioRiskView.tsx';
 import { ScreenerView } from './components/ScreenerView.tsx';
 
-type NavTab = 'screener' | 'daytrade' | 'bsjp' | 'buffett' | 'ipo' | 'alerts' | 'portfolio' | 'deploy';
+type NavTab =
+  | 'screener'
+  | 'daytrade'
+  | 'bsjp'
+  | 'buffett'
+  | 'acquisition'
+  | 'ipo'
+  | 'alerts'
+  | 'portfolio'
+  | 'deploy';
 
 const PORTFOLIO_STORAGE_KEY = 'pilar_idx_positions_v1';
 const THEME_STORAGE_KEY = 'pilar_idx_theme_v1';
@@ -39,6 +50,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'daytrade', label: 'Day Trader 5m', icon: Zap },
   { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
   { id: 'buffett', label: 'Value Buffett', icon: Landmark },
+  { id: 'acquisition', label: 'Akuisisi & Backdoor', icon: Building2 },
   { id: 'ipo', label: 'Radar IPO', icon: Rocket },
   { id: 'alerts', label: 'Alert Keluar', icon: ShieldAlert },
   { id: 'portfolio', label: 'Portofolio & Risiko', icon: Briefcase },
@@ -294,6 +306,16 @@ export default function App() {
     setActiveTab('screener');
   };
 
+  const handleInspectAnySymbol = (sym: string) => {
+    const clean = sym.trim().toUpperCase();
+    setActiveTab('screener');
+    if (scanData?.stocks.some((s) => s.symbol === clean)) {
+      setSelectedSymbol(clean);
+    } else {
+      void handleLookupCustomSymbol(clean);
+    }
+  };
+
   const currentTabLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Screener Swing';
 
   return (
@@ -438,10 +460,7 @@ export default function App() {
           {activeTab === 'daytrade' && (
             <DayTradeView
               dailyStocks={scanData?.stocks ?? []}
-              onInspectSymbol={(sym) => {
-                setSelectedSymbol(sym);
-                setActiveTab('screener');
-              }}
+              onInspectSymbol={handleInspectAnySymbol}
               onAddToPortfolio={handleAddFromDetail}
             />
           )}
@@ -463,6 +482,10 @@ export default function App() {
               onInspectStock={handleInspectStock}
               onAddToPortfolio={handleAddFromDetail}
             />
+          )}
+
+          {activeTab === 'acquisition' && (
+            <AcquisitionRadarView onInspectSymbol={handleInspectAnySymbol} />
           )}
 
           {activeTab === 'ipo' && <IpoRadarView />}

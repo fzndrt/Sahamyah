@@ -483,11 +483,21 @@ export function ScreenerView({
                         <div className={`font-semibold ${getSignalTextClass(stock.signal)}`}>
                           {getSignalLabel(stock.signal)}
                           {stock.multiBagger.isCandidate && (
-                            <span className="ml-2 font-normal text-emerald-700 dark:text-emerald-400">
+                            <span
+                              className={`ml-2 font-normal ${
+                                stock.multiBagger.fundamentalProfile === 'SUPER_RUNNER_FUNDAMENTAL'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : stock.multiBagger.fundamentalProfile === 'SPEKULATIF_POLA_MGLV'
+                                    ? 'text-red-700 dark:text-red-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
                               ·{' '}
-                              {stock.multiBagger.stage === 'SIAP_BREAKOUT'
-                                ? `Stage-2 (${stock.multiBagger.score}/6)`
-                                : `Base Akum (${stock.multiBagger.score}/6)`}
+                              {stock.multiBagger.fundamentalProfile === 'SUPER_RUNNER_FUNDAMENTAL'
+                                ? `Multi-Bagger Fundamental (${stock.multiBagger.score}/${stock.multiBagger.totalSymptoms})`
+                                : stock.multiBagger.fundamentalProfile === 'SPEKULATIF_POLA_MGLV'
+                                  ? `Pola MGLV Spekulatif (${stock.multiBagger.score}/${stock.multiBagger.totalSymptoms})`
+                                  : `Stage-2 (${stock.multiBagger.score}/${stock.multiBagger.totalSymptoms})`}
                             </span>
                           )}
                           {!stock.multiBagger.isCandidate && stock.araWatch.isCandidate && (

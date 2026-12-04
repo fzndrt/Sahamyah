@@ -8,7 +8,13 @@ import type {
   DayTradeSetupType,
   IntradayBar,
 } from './idxTypes.ts';
-import { getBeiAraLimitPct, IDX_UNIVERSE, roundToBeiTick } from './idxUniverse.ts';
+import {
+  getBeiAraLimitPct,
+  IDX_SYMBOL_MAP,
+  IDX_UNIVERSE,
+  normalizeIdxSymbol,
+  roundToBeiTick,
+} from './idxUniverse.ts';
 
 interface Raw5mBar {
   date: string;
@@ -166,10 +172,107 @@ function buildIhsgStatus(bars: Raw5mBar[] | null): DayTradeIhsgStatus | null {
   };
 }
 
+interface StaircaseAudit {
+  isStaircase: boolean;
+  staircaseSteps: number;
+  staircaseLow: number;
+  roomToAraPct: number;
+  aboveVwapRatio: number;
+}
+
+function detectIntradayStaircase(
+  barsWithVwap: IntradayBar[],
+  prevClose: number,
+  araLimitPct: number,
+  upperWickPct: number,
+  rvolIntraday: number,
+  intradayValueIdr: number,
+  distToVwapPct: number
+): StaircaseAudit {
+  const last = barsWithVwap[barsWithVwap.length - 1];
+  const changePct = prevClose > 0 ? ((last.close - prevClose) / prevClose) * 100 : 0;
+  const roomToAraPct = Number(Math.max(0, araLimitPct - changePct).toFixed(2));
+
+  if (barsWithVwap.length < 5) {
+    return {
+      isStaircase: false,
+      staircaseSteps: 0,
+      staircaseLow: last.low,
+      roomToAraPct,
+      aboveVwapRatio: 0,
+    };
+  }
+
+  // Evaluate recent 16 bars (~80 mins) for clean ascending higher-low steps above VWAP
+  const window = barsWithVwap.slice(-16);
+  const recent8 = window.slice(-8);
+  const aboveVwapRatio =
+    recent8.filter((b) => b.close >= b.vwap * 0.994).length / Math.max(1, recent8.length);
+
+  // Segment window into sequential 2-3 bar steps (4 to 6 segments)
+  const chunkSize = window.length >= 12 ? 3 : 2;
+  const chunks: Array<{ low: number; high: number; close: number; vwap: number }> = [];
+  for (let i = 0; i < window.length; i += chunkSize) {
+    const slice = window.slice(i, i + chunkSize);
+    if (slice.length === 0) continue;
+    chunks.push({
+      low: Math.min(...slice.map((b) => b.low)),
+      high: Math.max(...slice.map((b) => b.high)),
+      close: slice[slice.length - 1].close,
+      vwap: slice[slice.length - 1].vwap,
+    });
+  }
+
+  // Count progressive ascending staircase steps (higher lows + rising highs/closes)
+  let ascendingTransitions = 0;
+  let maxConsecutive = 0;
+  let currentStreak = 0;
+  for (let i = 1; i < chunks.length; i++) {
+    const prev = chunks[i - 1];
+    const cur = chunks[i];
+    const higherOrHoldingLow = cur.low >= prev.low * 0.995;
+    const advancingPrice = cur.close >= prev.close * 1.002 || cur.high > prev.high * 1.002;
+    if (higherOrHoldingLow && advancingPrice) {
+      ascendingTransitions += 1;
+      currentStreak += 1;
+      if (currentStreak > maxConsecutive) maxConsecutive = currentStreak;
+    } else {
+      currentStreak = 0;
+    }
+  }
+
+  const staircaseSteps = ascendingTransitions > 0 ? ascendingTransitions + 1 : 0;
+  const recentChunks = chunks.slice(-2);
+  const staircaseLow = Math.min(...recentChunks.map((c) => c.low));
+  const netWindowGainPct =
+    window[0].open > 0 ? ((last.close - window[0].open) / window[0].open) * 100 : 0;
+
+  const isStaircase =
+    (staircaseSteps >= 3 || maxConsecutive >= 2) &&
+    aboveVwapRatio >= 0.7 &&
+    last.close >= last.vwap * 0.996 &&
+    distToVwapPct >= -0.35 &&
+    distToVwapPct <= 4.0 &&
+    changePct >= 1.2 &&
+    netWindowGainPct >= 1.2 &&
+    roomToAraPct >= 8.0 &&
+    upperWickPct < 38 &&
+    (rvolIntraday >= 1.35 || intradayValueIdr >= 3_000_000_000);
+
+  return {
+    isStaircase,
+    staircaseSteps,
+    staircaseLow,
+    roomToAraPct,
+    aboveVwapRatio,
+  };
+}
+
 function evaluateDayTradeStock(
-  meta: (typeof IDX_UNIVERSE)[number],
+  meta: { symbol: string; name: string; sector: string; yahooTicker: string },
   rawBars: Raw5mBar[],
-  ihsg: DayTradeIhsgStatus | null
+  ihsg: DayTradeIhsgStatus | null,
+  opts?: { customAudit?: boolean }
 ): DayTradeCandidate | null {
   const days = groupByDate(rawBars);
   if (days.length < 2) return null;
@@ -248,31 +351,48 @@ function evaluateDayTradeStock(
         ? 'MELEMAH'
         : 'KONSOLIDASI';
 
+  // Detect progressive 5m Staircase VWAP accumulation before daily ATH/ARA (POLA / CSMI pattern)
+  const staircase = detectIntradayStaircase(
+    barsWithVwap,
+    prevClose,
+    araLimitPct,
+    upperWickPct,
+    rvolIntraday,
+    effectiveValueIdr,
+    distToVwapPct
+  );
+
   // --- 7 Syarat Anti-Jebakan Day Trader ---
   const ihsgDefensive = ihsg?.mode === 'DEFENSIF_IHSG_MERAH';
   const rsIntradayVsIhsg = ihsg ? changePct - ihsg.changePct : changePct;
 
   // 1. High-Beta Movability (avoid dead slow stocks eaten by 0.4% BEI fee)
-  const volatilityOk = avgRange5dPct >= 3.2 || intradayRangePct >= 3.8;
+  const volatilityOk = avgRange5dPct >= 3.2 || intradayRangePct >= 3.8 || staircase.isStaircase;
   // 2. Intraday RVOL Explosion (real active money today)
   const rvolThreshold = ihsgDefensive ? 2.2 : 1.7;
-  const rvolOk = rvolIntraday >= rvolThreshold;
-  // 3. VWAP & ORB Control (institutional intraday support held)
+  const rvolOk = rvolIntraday >= rvolThreshold || (staircase.isStaircase && rvolIntraday >= 1.35);
+  // 3. VWAP, ORB & Staircase Control (institutional intraday support held)
   const aboveVwap = last.close >= last.vwap * 0.996;
   const aboveOrb = last.close >= orb15High * 0.996;
   const nearVwapPullback = distToVwapPct >= -0.4 && distToVwapPct <= 1.1 && dayHigh > orb15High;
-  const vwapStructureOk = aboveVwap && (aboveOrb || nearVwapPullback);
-  // 4. Anti-FOMO / Anti-Pucuk (do NOT chase > +2.8% above VWAP or > +8% already)
-  const overextendedVwap = distToVwapPct > 2.8;
-  const alreadyNearAra = changePct >= Math.min(8.5, araLimitPct * 0.42);
+  const vwapStructureOk = aboveVwap && (aboveOrb || nearVwapPullback || staircase.isStaircase);
+  // 4. Anti-FOMO / Anti-Pucuk (do NOT chase > +2.8% above VWAP, unless clean Staircase <= +4% with >=8% room to ARA)
+  const overextendedVwap = staircase.isStaircase ? distToVwapPct > 4.0 : distToVwapPct > 2.8;
+  const alreadyNearAra = staircase.isStaircase
+    ? staircase.roomToAraPct < 8.0
+    : changePct >= Math.min(8.5, araLimitPct * 0.42);
   const antiFomoOk = !overextendedVwap && !alreadyNearAra && changePct >= 0.8;
   // 5. Anti-Guyuran Pucuk (no heavy upper wick rejection & not dumping)
   const heavyWickRejection = intradayRangePct >= 2.5 && upperWickPct >= 42;
   const antiWickDumpOk = !heavyWickRejection && momentum5m !== 'MELEMAH';
-  // 6. Fast Exit Liquidity (Non-FCA > Rp 50 & >= Rp 5 M/hari)
-  const liquidityOk = last.close > 50 && effectiveValueIdr >= 5_000_000_000;
-  // 7. IHSG Intraday Guard (green IHSG OR strong relative strength leader +2% vs IHSG)
-  const marketGuardOk = !ihsgDefensive || (rsIntradayVsIhsg >= 2.0 && rvolIntraday >= 2.2);
+  // 6. Fast Exit Liquidity (Non-FCA > Rp 50 & >= Rp 5 M/hari, or >= Rp 1.5 M for custom Top Movers audit)
+  const minValFloor = opts?.customAudit ? 1_500_000_000 : 5_000_000_000;
+  const liquidityOk = last.close > 50 && effectiveValueIdr >= minValFloor;
+  // 7. IHSG Intraday Guard (green IHSG OR strong relative strength leader +2% vs IHSG / clean staircase leader)
+  const marketGuardOk =
+    !ihsgDefensive ||
+    (rsIntradayVsIhsg >= 2.0 && rvolIntraday >= 2.2) ||
+    (staircase.isStaircase && rsIntradayVsIhsg >= 1.8);
 
   const checks: ConfluenceCheck[] = [
     {
@@ -286,18 +406,20 @@ function evaluateDayTradeStock(
       detail: `RVOL jam ini ${rvolIntraday.toFixed(2)}x rata-rata jam yang sama 3–4 hari terakhir.`,
     },
     {
-      label: '3. Kontrol VWAP & ORB-15m (Dikuasai Buyer)',
+      label: '3. Kontrol VWAP, ORB-15m & Pola Tangga 5m',
       passed: vwapStructureOk,
-      detail: `Harga Rp ${last.close.toLocaleString('id-ID')} vs VWAP Rp ${Math.round(last.vwap).toLocaleString('id-ID')} (${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(2)}%) · ORB-15m High Rp ${orb15High.toLocaleString('id-ID')}.`,
+      detail: staircase.isStaircase
+        ? `POLA TANGGA NAIK (${staircase.staircaseSteps} tingkat Higher-Low) di atas VWAP Rp ${Math.round(last.vwap).toLocaleString('id-ID')} (${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(2)}%) · Ruang ke ARA +${staircase.roomToAraPct.toFixed(1)}%.`
+        : `Harga Rp ${last.close.toLocaleString('id-ID')} vs VWAP Rp ${Math.round(last.vwap).toLocaleString('id-ID')} (${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(2)}%) · ORB-15m High Rp ${orb15High.toLocaleString('id-ID')} · Tangga 5m: ${staircase.staircaseSteps} tingkat.`,
     },
     {
-      label: '4. Anti-FOMO / Anti-Pucuk (Jarak VWAP <= +2,8%)',
+      label: '4. Anti-FOMO & Ruang Naik Sebelum ARA (>= +8%)',
       passed: antiFomoOk,
       detail: overextendedVwap
         ? `BAHAYA PUCUK: Harga sudah +${distToVwapPct.toFixed(1)}% di atas VWAP — rawan dibanting bandar ke VWAP.`
         : alreadyNearAra
-          ? `BAHAYA KEJAR HARGA: Sudah naik +${changePct.toFixed(1)}% — risiko profit taking mendadak tinggi.`
-          : `Zona awal sehat (+${changePct.toFixed(1)}%, jarak VWAP ${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(2)}%).`,
+          ? `BAHAYA KEJAR HARGA: Sudah naik +${changePct.toFixed(1)}% (sisa ruang ARA hanya +${staircase.roomToAraPct.toFixed(1)}%) — risiko profit taking mendadak tinggi.`
+          : `Zona sehat (+${changePct.toFixed(1)}%, jarak VWAP ${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(2)}%, sisa ruang ARA +${staircase.roomToAraPct.toFixed(1)}%).`,
     },
     {
       label: '5. Bebas Guyuran Pucuk (Upper Wick < 42%)',
@@ -307,9 +429,14 @@ function evaluateDayTradeStock(
         : `Ekor atas terkendali ${upperWickPct.toFixed(0)}% · Momentum 5m ${momentum5m}.`,
     },
     {
-      label: '6. Likuiditas Keluar Cepat (>= Rp 5 M/hari & Non-FCA)',
+      label: opts?.customAudit
+        ? '6. Likuiditas Keluar Cepat (>= Rp 1,5 M Top Movers & Non-FCA)'
+        : '6. Likuiditas Keluar Cepat (>= Rp 5 M/hari & Non-FCA)',
       passed: liquidityOk,
-      detail: `Nilai transaksi aktif Rp ${(effectiveValueIdr / 1e9).toFixed(1)} M · Harga Rp ${last.close.toLocaleString('id-ID')} (aman keluar cepat).`,
+      detail:
+        effectiveValueIdr < 5_000_000_000 && liquidityOk
+          ? `Nilai transaksi Rp ${(effectiveValueIdr / 1e9).toFixed(1)} M (Mid-Small Cap — kurangi ukuran lot agar mudah keluar cepat).`
+          : `Nilai transaksi aktif Rp ${(effectiveValueIdr / 1e9).toFixed(1)} M · Harga Rp ${last.close.toLocaleString('id-ID')} (aman keluar cepat).`,
     },
     {
       label: '7. Penjaga Arus IHSG Intraday (Anti-Melawan Indeks)',
@@ -322,15 +449,31 @@ function evaluateDayTradeStock(
 
   const score = checks.filter((c) => c.passed).length;
 
-  // --- Intraday Execution Plan (Tick-Rounded, Tight Stop Below VWAP) ---
-  const entryIdeal = roundToBeiTick(Math.max(last.vwap, Math.min(last.close, orb15High)), 'floor');
-  const entryMax = roundToBeiTick(Math.min(last.vwap * 1.022, last.close * 1.008), 'ceil');
-  const rawStop = Math.min(entryIdeal * 0.982, last.vwap * 0.99);
-  const clampedStop = Math.max(entryIdeal * 0.972, Math.min(entryIdeal * 0.985, rawStop));
+  // --- Intraday Execution Plan (Tick-Rounded, Tight Stop Below VWAP / Staircase Floor) ---
+  const entryIdeal = staircase.isStaircase
+    ? roundToBeiTick(Math.max(last.vwap, Math.min(last.close, staircase.staircaseLow * 1.005)), 'floor')
+    : roundToBeiTick(Math.max(last.vwap, Math.min(last.close, orb15High)), 'floor');
+  const entryMax = roundToBeiTick(
+    staircase.isStaircase
+      ? Math.min(last.vwap * 1.036, last.close * 1.008)
+      : Math.min(last.vwap * 1.022, last.close * 1.008),
+    'ceil'
+  );
+  const structuralStop = staircase.isStaircase
+    ? Math.min(last.vwap * 0.992, staircase.staircaseLow * 0.995)
+    : Math.min(entryIdeal * 0.982, last.vwap * 0.99);
+  const clampedStop = Math.max(
+    entryIdeal * (staircase.isStaircase ? 0.965 : 0.972),
+    Math.min(entryIdeal * 0.985, structuralStop)
+  );
   const cutLoss = roundToBeiTick(clampedStop, 'floor');
 
-  const tp1MovePct = Math.min(4.2, Math.max(2.6, avgRange5dPct * 0.65));
-  const tp2MovePct = Math.min(8.5, Math.max(5.0, avgRange5dPct * 1.2));
+  const tp1MovePct = staircase.isStaircase
+    ? Math.min(5.5, Math.max(3.2, staircase.roomToAraPct * 0.35))
+    : Math.min(4.2, Math.max(2.6, avgRange5dPct * 0.65));
+  const tp2MovePct = staircase.isStaircase
+    ? Math.min(11.0, Math.max(6.5, staircase.roomToAraPct * 0.7))
+    : Math.min(8.5, Math.max(5.0, avgRange5dPct * 1.2));
   const tp1 = roundToBeiTick(entryIdeal * (1 + tp1MovePct / 100), 'ceil');
   const tp2 = roundToBeiTick(entryIdeal * (1 + tp2MovePct / 100), 'ceil');
 
@@ -358,14 +501,14 @@ function evaluateDayTradeStock(
   let grade: DayTradeGrade = 'TIDAK_LAYAK';
   let setupType: DayTradeSetupType = 'NETRAL';
   let trapWarning: string | null = null;
-  let headline = 'Belum ada dorongan volume / volatilitas day trade yang bersih';
+  let headline = 'Belum ada dorongan volume / pola tangga 5-menit yang bersih';
   let executionRule =
     'Jangan memaksakan transaksi day trade jika RVOL rendah atau harga di bawah VWAP. Tunggu konfirmasi Sesi 1 (09:15–10:30) atau Sesi 2 (13:30–14:30 WIB).';
 
   if (liquidityOk && (overextendedVwap || alreadyNearAra) && changePct >= 3.0) {
     grade = 'JEBAKAN_FOMO';
     setupType = 'JEBAKAN_PUCUK';
-    trapWarning = `DIBLOKIR ANTI-FOMO: Harga sudah +${changePct.toFixed(1)}% (${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(1)}% dari VWAP). Data audit 5-menit BEI membuktikan kejar pucuk > +3% dari VWAP memiliki rasio gagal sangat tinggi (avg drawdown -7,6%).`;
+    trapWarning = `DIBLOKIR ANTI-FOMO: Harga sudah +${changePct.toFixed(1)}% (${distToVwapPct >= 0 ? '+' : ''}${distToVwapPct.toFixed(1)}% dari VWAP, sisa ruang ARA +${staircase.roomToAraPct.toFixed(1)}%). Data audit 5-menit BEI membuktikan kejar pucuk memiliki rasio gagal sangat tinggi.`;
     headline = `Jebakan Pucuk FOMO (+${changePct.toFixed(1)}%, +${distToVwapPct.toFixed(1)}% di atas VWAP) — Jangan Kejar!`;
     executionRule = `JANGAN KEJAR di harga sekarang! Jika tetap ingin masuk, antre sabar HANYA jika koreksi sehat kembali mendekati VWAP Rp ${Math.round(last.vwap).toLocaleString('id-ID')} tanpa jebol.`;
   } else if (liquidityOk && heavyWickRejection && (rvolIntraday >= 1.4 || intradayRangePct >= 3.5)) {
@@ -375,6 +518,16 @@ function evaluateDayTradeStock(
     headline = `Jebakan Guyuran Intraday (Upper Wick ${upperWickPct.toFixed(0)}%) — Hindari!`;
     executionRule =
       'Hindari beli pantulan pertama saham yang sudah diguyur ekor atas panjang karena banyak ritel nyangkut di pucuk siap jual di setiap kenaikan kecil.';
+  } else if (
+    staircase.isStaircase &&
+    liquidityOk &&
+    antiWickDumpOk &&
+    marketGuardOk
+  ) {
+    grade = 'SIAP_EKSEKUSI';
+    setupType = 'STAIRCASE_VWAP';
+    headline = `Pola Tangga Naik VWAP (${staircase.staircaseSteps} tingkat · Ruang ARA +${staircase.roomToAraPct.toFixed(0)}% · RVOL ${rvolIntraday.toFixed(1)}x)`;
+    executionRule = `Pola akumulasi berjenjang 5-menit (sebelum ATH harian). Masuk terukur di Rp ${entryIdeal.toLocaleString('id-ID')}–Rp ${entryMax.toLocaleString('id-ID')}, WAJIB pasang Cut Loss ketat di bawah tangga/VWAP Rp ${cutLoss.toLocaleString('id-ID')}. Jual 50% di TP1 Rp ${tp1.toLocaleString('id-ID')} dan trailing sisa lot ikuti VWAP hingga menjelang ARA/15:30 WIB.`;
   } else if (
     liquidityOk &&
     volatilityOk &&
@@ -397,15 +550,15 @@ function evaluateDayTradeStock(
     volatilityOk &&
     antiWickDumpOk &&
     aboveVwap &&
-    (rvolIntraday >= 1.3 || changePct >= 1.0) &&
+    (rvolIntraday >= 1.3 || changePct >= 1.0 || staircase.staircaseSteps >= 2) &&
     score >= 4
   ) {
     grade = 'PANTAU_VWAP';
-    setupType = nearVwapPullback ? 'PULLBACK_VWAP' : 'BREAKOUT_AWAL';
+    setupType = staircase.staircaseSteps >= 2 ? 'STAIRCASE_VWAP' : nearVwapPullback ? 'PULLBACK_VWAP' : 'BREAKOUT_AWAL';
     headline = ihsgDefensive
       ? `Pantau Pullback VWAP (${score}/7) — Mode Defensif IHSG Merah, Tunggu RVOL >= 2,2x`
-      : `Pantau Area VWAP (${score}/7) · RVOL ${rvolIntraday.toFixed(1)}x · Tunggu Trigger ORB Rp ${orb15High.toLocaleString('id-ID')}`;
-    executionRule = `Masukkan watchlist intraday. Eksekusi HANYA jika volume meledak >= ${rvolThreshold.toFixed(1)}x dan candle 5-menit ditutup kuat di atas Rp ${orb15High.toLocaleString('id-ID')} dengan jarak tetap <= +2,5% dari VWAP.`;
+      : `Pantau Area VWAP (${score}/7) · RVOL ${rvolIntraday.toFixed(1)}x · Tangga ${staircase.staircaseSteps} tingkat · ORB Rp ${orb15High.toLocaleString('id-ID')}`;
+    executionRule = `Masukkan watchlist intraday. Eksekusi HANYA jika volume meledak >= ${rvolThreshold.toFixed(1)}x dan candle 5-menit membentuk Higher Low kuat di atas VWAP Rp ${Math.round(last.vwap).toLocaleString('id-ID')} dengan ruang ARA >= 8%.`;
   }
 
   return {
@@ -429,6 +582,10 @@ function evaluateDayTradeStock(
     rvolIntraday,
     intradayValueIdr: effectiveValueIdr,
     momentum5m,
+    isStaircase: staircase.isStaircase,
+    staircaseSteps: staircase.staircaseSteps,
+    staircaseLow: Number(staircase.staircaseLow.toFixed(0)),
+    roomToAraPct: staircase.roomToAraPct,
     grade,
     setupType,
     score,
@@ -442,6 +599,77 @@ function evaluateDayTradeStock(
   };
 }
 
+function sortDayTradeCandidates(candidates: DayTradeCandidate[]) {
+  const gradeRank: Record<DayTradeGrade, number> = {
+    SIAP_EKSEKUSI: 4,
+    PANTAU_VWAP: 3,
+    JEBAKAN_FOMO: 2,
+    TIDAK_LAYAK: 1,
+  };
+
+  candidates.sort((a, b) => {
+    const gDiff = gradeRank[b.grade] - gradeRank[a.grade];
+    if (gDiff !== 0) return gDiff;
+    if (a.isStaircase !== b.isStaircase) return a.isStaircase ? -1 : 1;
+    if (b.score !== a.score) return b.score - a.score;
+    return b.rvolIntraday - a.rvolIntraday;
+  });
+}
+
+export async function auditCustomDayTradeSymbols(
+  rawSymbols: string[]
+): Promise<DayTradeScanResponse> {
+  const cleaned = Array.from(
+    new Set(
+      rawSymbols
+        .map((s) => normalizeIdxSymbol(s))
+        .filter((s): s is string => Boolean(s))
+    )
+  ).slice(0, 8);
+
+  if (cleaned.length === 0) {
+    throw new Error('Masukkan minimal 1 kode saham BEI 4 huruf (contoh: POLA, CSMI, GPRA).');
+  }
+
+  const ihsgBars = await fetch5mBars('^JKSE').catch(() => null);
+  const ihsgIntraday = buildIhsgStatus(ihsgBars);
+
+  const settled = await Promise.all(
+    cleaned.map(async (symbol) => {
+      const known = IDX_SYMBOL_MAP.get(symbol);
+      const meta = known ?? {
+        symbol,
+        yahooTicker: `${symbol}.JK`,
+        name: `Emiten ${symbol} Tbk`,
+        sector: 'Top Movers BEI',
+      };
+      const bars = await fetch5mBars(meta.yahooTicker).catch(() => null);
+      if (!bars) return null;
+      return evaluateDayTradeStock(meta, bars, ihsgIntraday, { customAudit: true });
+    })
+  );
+
+  const candidates = settled.filter((item): item is DayTradeCandidate => item !== null);
+  sortDayTradeCandidates(candidates);
+
+  return {
+    scannedAt: new Date().toISOString(),
+    cached: false,
+    stale: false,
+    ihsgIntraday,
+    summary: {
+      totalScanned: candidates.length,
+      staircaseCount: candidates.filter((c) => c.isStaircase || c.setupType === 'STAIRCASE_VWAP').length,
+      readyCount: candidates.filter((c) => c.grade === 'SIAP_EKSEKUSI').length,
+      watchVwapCount: candidates.filter((c) => c.grade === 'PANTAU_VWAP').length,
+      trapBlockedCount: candidates.filter((c) => c.grade === 'JEBAKAN_FOMO').length,
+      highVelocityCount: candidates.filter((c) => c.avgRange5dPct >= 3.5 && c.rvolIntraday >= 1.5)
+        .length,
+    },
+    candidates,
+  };
+}
+
 export async function scanIntradayDayTrade(forceRefresh = false): Promise<DayTradeScanResponse> {
   if (!forceRefresh && dayTradeCache && dayTradeCache.expiresAt > Date.now()) {
     return { ...dayTradeCache.data, cached: true };
@@ -452,7 +680,7 @@ export async function scanIntradayDayTrade(forceRefresh = false): Promise<DayTra
     const ihsgIntraday = buildIhsgStatus(ihsgBars);
 
     const candidates: DayTradeCandidate[] = [];
-    // Fast parallel batches of 20 (~1.8-2.4s for all 104 IDX stocks)
+    // Fast parallel batches of 20 (~1.8-2.4s for all 108 IDX stocks)
     for (let i = 0; i < IDX_UNIVERSE.length; i += 20) {
       const batch = IDX_UNIVERSE.slice(i, i + 20);
       const settled = await Promise.all(
@@ -467,19 +695,7 @@ export async function scanIntradayDayTrade(forceRefresh = false): Promise<DayTra
       }
     }
 
-    const gradeRank: Record<DayTradeGrade, number> = {
-      SIAP_EKSEKUSI: 4,
-      PANTAU_VWAP: 3,
-      JEBAKAN_FOMO: 2,
-      TIDAK_LAYAK: 1,
-    };
-
-    candidates.sort((a, b) => {
-      const gDiff = gradeRank[b.grade] - gradeRank[a.grade];
-      if (gDiff !== 0) return gDiff;
-      if (b.score !== a.score) return b.score - a.score;
-      return b.rvolIntraday - a.rvolIntraday;
-    });
+    sortDayTradeCandidates(candidates);
 
     const response: DayTradeScanResponse = {
       scannedAt: new Date().toISOString(),
@@ -488,6 +704,7 @@ export async function scanIntradayDayTrade(forceRefresh = false): Promise<DayTra
       ihsgIntraday,
       summary: {
         totalScanned: candidates.length,
+        staircaseCount: candidates.filter((c) => c.isStaircase || c.setupType === 'STAIRCASE_VWAP').length,
         readyCount: candidates.filter((c) => c.grade === 'SIAP_EKSEKUSI').length,
         watchVwapCount: candidates.filter((c) => c.grade === 'PANTAU_VWAP').length,
         trapBlockedCount: candidates.filter((c) => c.grade === 'JEBAKAN_FOMO').length,
@@ -514,6 +731,7 @@ export async function scanIntradayDayTrade(forceRefresh = false): Promise<DayTra
       ihsgIntraday: null,
       summary: {
         totalScanned: 0,
+        staircaseCount: 0,
         readyCount: 0,
         watchVwapCount: 0,
         trapBlockedCount: 0,

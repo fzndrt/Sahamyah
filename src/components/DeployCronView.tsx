@@ -64,7 +64,7 @@ export function DeployCronView() {
     }
   };
 
-  const runLiveCronPing = async () => {
+  const runLiveCronPing = async (mode: 'full' | 'intraday' = 'full') => {
     setRunningCron(true);
     setCronError(null);
     setCronResult(null);
@@ -73,7 +73,8 @@ export function DeployCronView() {
       if (bearerToken.trim()) {
         headers.Authorization = `Bearer ${bearerToken.trim()}`;
       }
-      const res = await fetch('/api/cron/scan', { headers });
+      const endpoint = mode === 'intraday' ? '/api/cron/scan?mode=intraday' : '/api/cron/scan';
+      const res = await fetch(endpoint, { headers });
       const rawText = await res.text();
       let data: Record<string, unknown> | null = null;
       try {
@@ -129,6 +130,7 @@ export function DeployCronView() {
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://pilar-idx.vercel.app';
+  const curlIntradaySnippet = `curl -sS -H "Authorization: Bearer <CRON_SECRET>" "${origin}/api/cron/scan?mode=intraday"`;
   const curlSnippet = `curl -sS -H "Authorization: Bearer <CRON_SECRET>" "${origin}/api/cron/scan"`;
 
   return (
@@ -137,11 +139,10 @@ export function DeployCronView() {
       <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Uji Langsung Endpoint Cronjob (/api/cron/scan)
+            Uji Langsung Endpoint Cronjob (Ping 5-Menit &amp; Laporan Lengkap)
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Endpoint ini siap dipanggil oleh Vercel Cron, GitHub Actions, atau cron-job.org untuk
-            memindai 28 emiten IDX dan mengirim alert Telegram/Discord secara otomatis.
+            Memindai 108 emiten likuid BEI plus radar aksi korporasi terpisah: Tangga Naik 5-Menit, BSJP Trio (Akumulasi Diam · Momentum · Rebound), Multi-Bagger Audit Laporan Keuangan, Radar Dini Akuisisi &amp; Backdoor Listing (Pola MGLV Awal), Value Buffett, dan Alert Keluar IPO.
           </p>
         </div>
 
@@ -205,12 +206,22 @@ export function DeployCronView() {
             <div className="flex flex-wrap gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={runLiveCronPing}
+                onClick={() => runLiveCronPing('intraday')}
                 disabled={runningCron}
-                className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+                className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
               >
                 <Play className="h-3.5 w-3.5" />
-                {runningCron ? 'Memindai...' : 'Jalankan Ping Cron'}
+                {runningCron ? 'Memindai...' : 'Ping 5-Menit (Intraday)'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => runLiveCronPing('full')}
+                disabled={runningCron}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                <Play className="h-3.5 w-3.5" />
+                Laporan Penuh
               </button>
 
               <button
@@ -302,37 +313,60 @@ export function DeployCronView() {
               </li>
               <li>
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  04. Aktivasi Ping Cronjob Jam Bursa BEI:
+                  04. Aktivasi Ping Per 5 Menit (cron-job.org):
                 </span>{' '}
-                Gunakan Vercel Cron bawaan di <code className="font-mono">vercel.json</code>{' '}
-                (09:15 WIB), atau aktifkan workflow GitHub Actions{' '}
-                <code className="font-mono">.github/workflows/idx-cron-ping.yml</code> untuk ping
-                setiap 30 menit (09:00–16:00 WIB Senin–Jumat), atau pakai layanan gratis{' '}
-                <code className="font-mono">cron-job.org</code>.
+                Set 2 jadwal di <code className="font-mono">cron-job.org</code>: (a) tiap 5 menit jam 09:05–15:50 WIB ke{' '}
+                <code className="font-mono">/api/cron/scan?mode=intraday</code> (otomatis sunyi bila tidak ada sinyal Tangga Naik 5m / Akumulasi Diam / IPO Exit, jadi tidak spam), dan (b) pagi 09:15 + sore 15:40 WIB ke{' '}
+                <code className="font-mono">/api/cron/scan</code> untuk laporan lengkap 6 kategori (termasuk Multi-Bagger Audit Laporan Keuangan &amp; Value Buffett).
               </li>
             </ol>
 
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Perintah Ping cURL / cron-job.org
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyText('curl', curlSnippet)}
-                  className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-                >
-                  {copiedId === 'curl' ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  {copiedId === 'curl' ? 'Tersalin' : 'Salin'}
-                </button>
+            <div className="space-y-3">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Ping Per 5 Menit — Tangga Naik VWAP &amp; Akumulasi Diam (?mode=intraday)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('curl5m', curlIntradaySnippet)}
+                    className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                  >
+                    {copiedId === 'curl5m' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedId === 'curl5m' ? 'Tersalin' : 'Salin'}
+                  </button>
+                </div>
+                <pre className="mt-1.5 overflow-x-auto border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                  {curlIntradaySnippet}
+                </pre>
               </div>
-              <pre className="mt-2 overflow-x-auto border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-                {curlSnippet}
-              </pre>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Laporan Lengkap (Pagi 09:15 &amp; BSJP Sore 15:40 WIB)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('curl', curlSnippet)}
+                    className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                  >
+                    {copiedId === 'curl' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedId === 'curl' ? 'Tersalin' : 'Salin'}
+                  </button>
+                </div>
+                <pre className="mt-1.5 overflow-x-auto border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                  {curlSnippet}
+                </pre>
+              </div>
             </div>
           </div>
 
