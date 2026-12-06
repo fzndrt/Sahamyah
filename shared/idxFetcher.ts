@@ -742,8 +742,10 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         item.phase === 'FASE_AWAL_AKUMULASI' ? 'FASE AWAL' : 'KONFIRMASI TREN';
       const capText = item.marketCapTrillionIdr !== null ? `MCap Rp ${item.marketCapTrillionIdr}T` : 'MCap N/A';
       const insText = item.insiderPct !== null ? `Insider ${item.insiderPct}%` : 'Insider N/A';
+      const lotText = formatRupiah(item.lastPrice * 100);
+      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${faseTag} | ${item.catalystLabel} | ${item.score}/${item.totalChecks}] · ${capText} · ${insText} · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low · Trail EMA20 ${formatRupiah(item.ema20)}`
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotText}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${faseTag} | ${item.catalystLabel} | ${item.score}/${item.totalChecks}${budgetTag}] · ${capText} · ${insText} · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low · Trail EMA20 ${formatRupiah(item.ema20)}`
       );
     });
     lines.push('  Strategi Korporasi: Porsi kecil terukur, cek keterbukaan resmi IDX, dan WAJIB jaga Trailing Stop EMA20.');
@@ -762,8 +764,10 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         item.bucket === 'BACKDOOR_CANGKANG'
           ? 'KERANJANG A: CANGKANG/BACKDOOR'
           : 'KERANJANG B: COMPOUNDER LABA';
+      const lotText = formatRupiah(item.lastPrice * 100);
+      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${statusTag} | ${bucketTag}] · Vol 4M ${item.volSurge4wVs20w}x · U/D 8M ${item.upDownVolRatio8w}x · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low | Trail EMA20M ${formatRupiah(item.trailingStopWeeklyEma20)}`
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotText}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${statusTag} | ${bucketTag}${budgetTag}] · Vol 4M ${item.volSurge4wVs20w}x · U/D 8M ${item.upDownVolRatio8w}x · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low | Trail EMA20M ${formatRupiah(item.trailingStopWeeklyEma20)}`
       );
     });
     lines.push('  Pemisahan Otomatis: Saham biasa (Keranjang C) disaring keluar agar tidak bercampur. Wajib disiplin Cut Loss jika jebol base.');
@@ -775,8 +779,9 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     lines.push(`[4] RADAR VALUE WARREN BUFFETT (ANTI-RUGI & COMPOUNDING — ${report.buffettCandidates.length}):`);
     report.buffettCandidates.slice(0, 5).forEach((item) => {
       const lotCost = formatRupiah(item.lastClose * 100);
+      const budgetTag = item.lastClose <= 3000 ? ' | <2Jt' : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.score}/${item.totalPillars} Pilar] · PER ${item.peRatio?.toFixed(1) ?? '-'}x | PBV ${item.pbvRatio?.toFixed(2) ?? '-'}x | ROE ${item.roePct?.toFixed(1) ?? '-'}% | Div ${item.dividendYieldPct?.toFixed(1) ?? '0'}% | Nilai Wajar ${item.intrinsicValue ? formatRupiah(item.intrinsicValue) : '-'} (MoS ${item.marginOfSafetyPct?.toFixed(0) ?? '-'}% / Upside +${item.upsideToIntrinsicPct?.toFixed(0) ?? '-'}%)`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.score}/${item.totalPillars} Pilar${budgetTag}] · PER ${item.peRatio?.toFixed(1) ?? '-'}x | PBV ${item.pbvRatio?.toFixed(2) ?? '-'}x | ROE ${item.roePct?.toFixed(1) ?? '-'}% | Div ${item.dividendYieldPct?.toFixed(1) ?? '0'}% | Nilai Wajar ${item.intrinsicValue ? formatRupiah(item.intrinsicValue) : '-'} (MoS ${item.marginOfSafetyPct?.toFixed(0) ?? '-'}% / Upside +${item.upsideToIntrinsicPct?.toFixed(0) ?? '-'}%)`
       );
     });
     lines.push('  Strategi: Cicil bertahap (3 termin) di zona diskon, bukan all-in. Tahan untuk dividen + capital gain.');
@@ -787,21 +792,47 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     lines.push('');
     lines.push('[5] RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:');
     if (report.ipoRadar.exitAlerts && report.ipoRadar.exitAlerts.length > 0) {
-      lines.push('ALERT KELUAR IPO (DETEKSI DINI BANDAR / DANA BESAR KELUAR):');
+      lines.push(
+        `ALERT KELUAR IPO — DETEKSI DINI BANDAR / DANA BESAR KELUAR (${report.ipoRadar.exitAlerts.length}):`
+      );
       report.ipoRadar.exitAlerts.slice(0, 5).forEach((item) => {
         const tag = item.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
+        const vsIpo =
+          item.ipoPrice !== null && item.gainFromIpoPct !== null
+            ? `vs IPO ${formatRupiah(item.ipoPrice)} (${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}%)`
+            : '';
+        const vsAth =
+          item.athPrice !== null && item.drawdownFromAthPct !== null
+            ? `${item.drawdownFromAthPct.toFixed(1)}% dr ATH ${formatRupiah(item.athPrice)}`
+            : '';
+        const priceContext = [vsIpo, vsAth].filter(Boolean).join(' · ');
+        const topTriggers =
+          item.triggers.length > 0 ? item.triggers.slice(0, 2).join(' · ') : item.headline;
         lines.push(
-          `- [IPO ${tag} H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}) | Trailing Stop ${formatRupiah(item.trailingStopPrice)} | ${item.triggers[0] || item.headline}`
+          `- [IPO ${tag} H+${item.tradingDay} | Skor Bahaya ${item.dangerScore}] ${item.symbol}: ${formatRupiah(item.livePrice)}${priceContext ? ` (${priceContext})` : ''} | Trailing Stop ${formatRupiah(item.trailingStopPrice)}`
         );
+        lines.push(`  Pemicu: ${topTriggers}`);
+        if (item.actionPlan) {
+          lines.push(`  Aksi Keluar: ${item.actionPlan}`);
+        }
       });
       lines.push(
-        '  Wajib cek Broker Summary Underwriter & Foreign Net Sell di sekuritas — jangan tunggu ARB jika bid mulai menipis.'
+        '  Cek Broker: Pantau Broker Summary Underwriter & Foreign Net Sell di sekuritas — jangan tunggu ARB jika bid menipis.'
+      );
+    } else {
+      lines.push(
+        '- ALERT KELUAR IPO: Semua emiten IPO aktif terpantau aman (belum ada sinyal distribusi bandar / jebol trailing stop).'
       );
     }
+
     if (report.ipoRadar.activeNewListings.length > 0) {
       report.ipoRadar.activeNewListings.slice(0, 4).forEach((item) => {
+        const gainText =
+          item.gainFromIpoPct !== null
+            ? `, ${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}% dr IPO`
+            : '';
         lines.push(
-          `- [BARU IPO H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}) -> ${item.autoVerdictLabel}`
+          `- [BARU IPO H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}${gainText}) -> ${item.autoVerdictLabel}`
         );
         lines.push(`  Keputusan: ${item.autoDecisionSummary}`);
       });
@@ -811,13 +842,23 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
 
     if (report.ipoRadar.upcomingIpos.length > 0) {
       report.ipoRadar.upcomingIpos.slice(0, 4).forEach((item) => {
+        const araText =
+          item.estimatedAraPrice && item.araLimitPct
+            ? ` · Est. ARA H1 ${formatRupiah(item.estimatedAraPrice)} (+${item.araLimitPct}%)`
+            : '';
         lines.push(
           `- [AKAN IPO] ${item.symbol} (${item.priceRangeText}${
             item.ipoValueBillionIdr ? `, Emisi Rp ${item.ipoValueBillionIdr.toFixed(1)}M` : ''
-          }) -> ${item.autoVerdictLabel}`
+          }${araText}) -> ${item.autoVerdictLabel}`
         );
+        if (item.autoDecisionSummary) {
+          lines.push(`  Catatan: ${item.autoDecisionSummary}`);
+        }
       });
     }
+  } else {
+    lines.push('');
+    lines.push('[5] RADAR IPO OTOMATIS & ALERT KELUAR BANDAR: Feed IPO sedang dimuat ulang, coba jalankan ulang bila kosong.');
   }
 
   // [6] PERINGATAN KELUAR & SETUP SWING DISIPLIN
@@ -825,8 +866,10 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   if (report.exitAlerts.length > 0) {
     lines.push(`[6A] PERINGATAN KELUAR / JEBAKAN (${report.exitAlerts.length}):`);
     report.exitAlerts.slice(0, 5).forEach((item) => {
+      const reasonText =
+        item.reasons.length > 0 ? item.reasons.slice(0, 2).join(' · ') : 'Breakdown teknikal';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct.toFixed(2)}%) [${item.exitUrgency}]: ${item.reasons[0] || 'Breakdown teknikal'}`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(2)}%) [${item.exitUrgency}]: ${reasonText}`
       );
     });
   } else {
@@ -837,8 +880,10 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   if (report.buySetups.length > 0) {
     lines.push(`[6B] SETUP SWING DISIPLIN LOLOS ANTI-JEBAKAN (${report.buySetups.length}):`);
     report.buySetups.slice(0, 5).forEach((item) => {
+      const lotCost = formatRupiah(item.lastClose * 100);
+      const budgetTag = item.lastClose <= 3000 ? ' | <2Jt' : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}) · Entry ${formatRupiah(item.entryMin)}-${formatRupiah(item.entryMax)} | CL ${formatRupiah(item.cutLoss)} | TP1 ${formatRupiah(item.tp1)} (R:R 1:${item.riskRewardRatio})`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot${budgetTag}) · Entry ${formatRupiah(item.entryMin)}-${formatRupiah(item.entryMax)} | CL ${formatRupiah(item.cutLoss)} | TP1 ${formatRupiah(item.tp1)} (R:R 1:${item.riskRewardRatio})`
       );
     });
   } else {
@@ -862,7 +907,9 @@ export function buildIntraday5mAlertMessage(
     (item) => !item.isStaircase && item.setupType !== 'STAIRCASE_VWAP'
   );
   const silentAccumBsjp = report.bsjpCandidates.filter((item) => item.mode === 'AKUMULASI_DIAM');
-  const ipoExits = report.ipoRadar?.exitAlerts ?? [];
+  const ipoExits = (report.ipoRadar?.exitAlerts ?? []).filter(
+    (item) => item.tradingDay <= 30 || item.dangerScore >= 5
+  );
 
   if (
     staircases.length === 0 &&
@@ -916,10 +963,26 @@ export function buildIntraday5mAlertMessage(
   if (ipoExits.length > 0) {
     lines.push('');
     lines.push(`[ALERT KELUAR IPO — DETEKSI DINI BANDAR KELUAR (${ipoExits.length})]:`);
-    ipoExits.slice(0, 3).forEach((item) => {
+    ipoExits.slice(0, 4).forEach((item) => {
+      const tag = item.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
+      const vsIpo =
+        item.ipoPrice !== null && item.gainFromIpoPct !== null
+          ? `vs IPO ${formatRupiah(item.ipoPrice)} (${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}%)`
+          : '';
+      const vsAth =
+        item.athPrice !== null && item.drawdownFromAthPct !== null
+          ? `${item.drawdownFromAthPct.toFixed(1)}% dr ATH ${formatRupiah(item.athPrice)}`
+          : '';
+      const ctx = [vsIpo, vsAth].filter(Boolean).join(' · ');
+      const topTriggers =
+        item.triggers.length > 0 ? item.triggers.slice(0, 2).join(' · ') : item.headline;
       lines.push(
-        `- ${item.symbol} H+${item.tradingDay} (${formatRupiah(item.livePrice)}) [${item.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA'}] | Trail ${formatRupiah(item.trailingStopPrice)} | ${item.triggers[0] || item.headline}`
+        `- ${item.symbol} H+${item.tradingDay} (${formatRupiah(item.livePrice)}${ctx ? ` · ${ctx}` : ''}) [${tag} | Skor ${item.dangerScore}] | Trail ${formatRupiah(item.trailingStopPrice)}`
       );
+      lines.push(`  Pemicu: ${topTriggers}`);
+      if (item.actionPlan) {
+        lines.push(`  Aksi Keluar: ${item.actionPlan}`);
+      }
     });
   }
 
@@ -928,39 +991,129 @@ export function buildIntraday5mAlertMessage(
   return lines.join('\n');
 }
 
+export function splitNotificationChunks(text: string, maxChars: number): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  // Reserve room for "[Bagian X/Y]\n" prefix when split into multiple messages
+  const contentBudget = Math.max(400, maxChars - 28);
+  const blocks = clean.split(/\n{2,}/);
+  const rawChunks: string[] = [];
+  let current = '';
+
+  const flushCurrent = () => {
+    if (current.trim().length > 0) {
+      rawChunks.push(current.trim());
+      current = '';
+    }
+  };
+
+  for (const block of blocks) {
+    const trimmedBlock = block.trim();
+    if (!trimmedBlock) continue;
+
+    const candidate = current ? `${current}\n\n${trimmedBlock}` : trimmedBlock;
+    if (candidate.length <= contentBudget) {
+      current = candidate;
+      continue;
+    }
+
+    flushCurrent();
+
+    if (trimmedBlock.length <= contentBudget) {
+      current = trimmedBlock;
+      continue;
+    }
+
+    // Split oversized single section cleanly along line breaks
+    const subLines = trimmedBlock.split('\n');
+    for (const line of subLines) {
+      if (line.length > contentBudget) {
+        flushCurrent();
+        for (let i = 0; i < line.length; i += contentBudget) {
+          rawChunks.push(line.slice(i, i + contentBudget));
+        }
+        continue;
+      }
+      const lineCandidate = current ? `${current}\n${line}` : line;
+      if (lineCandidate.length <= contentBudget) {
+        current = lineCandidate;
+      } else {
+        flushCurrent();
+        current = line;
+      }
+    }
+  }
+  flushCurrent();
+
+  if (rawChunks.length <= 1) return rawChunks;
+  return rawChunks.map(
+    (chunk, idx) => `[Bagian ${idx + 1}/${rawChunks.length}]\n${chunk}`
+  );
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function dispatchServerNotifications(text: string): Promise<{
   telegramSent: boolean;
   discordSent: boolean;
+  telegramParts?: number;
+  discordParts?: number;
   message?: string;
 }> {
   let telegramSent = false;
   let discordSent = false;
+  let telegramParts = 0;
+  let discordParts = 0;
   const notes: string[] = [];
 
   const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
   const tgChatId = process.env.TELEGRAM_CHAT_ID?.trim();
   if (tgToken && tgChatId) {
+    const tgChunks = splitNotificationChunks(text, 3850);
+    let sentCount = 0;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      try {
-        const tgRes = await fetch(
-          `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`,
-          {
-            method: 'POST',
-            signal: controller.signal,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              chat_id: tgChatId,
-              text: text.slice(0, 4050),
-              disable_web_page_preview: true,
-            }),
+      for (let i = 0; i < tgChunks.length; i++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6500);
+        try {
+          const tgRes = await fetch(
+            `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`,
+            {
+              method: 'POST',
+              signal: controller.signal,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: tgChatId,
+                text: tgChunks[i],
+                disable_web_page_preview: true,
+              }),
+            }
+          );
+          if (tgRes.ok) {
+            sentCount++;
+          } else {
+            notes.push(`Telegram HTTP ${tgRes.status} (bagian ${i + 1}/${tgChunks.length})`);
+            break;
           }
+        } finally {
+          clearTimeout(timer);
+        }
+        if (i < tgChunks.length - 1) {
+          await sleepMs(220);
+        }
+      }
+      telegramParts = sentCount;
+      telegramSent = sentCount > 0 && sentCount === tgChunks.length;
+      if (telegramSent) {
+        notes.push(
+          tgChunks.length > 1
+            ? `Telegram terkirim utuh (${tgChunks.length} bagian)`
+            : 'Telegram terkirim'
         );
-        telegramSent = tgRes.ok;
-        if (!tgRes.ok) notes.push(`Telegram HTTP ${tgRes.status}`);
-      } finally {
-        clearTimeout(timer);
       }
     } catch {
       notes.push('Telegram gagal dihubungi');
@@ -969,22 +1122,42 @@ export async function dispatchServerNotifications(text: string): Promise<{
 
   const discordUrl = process.env.DISCORD_WEBHOOK_URL?.trim();
   if (discordUrl && discordUrl.startsWith('https://discord.com/api/webhooks/')) {
+    const dcChunks = splitNotificationChunks(text, 1850);
+    let sentCount = 0;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      try {
-        const dcRes = await fetch(discordUrl, {
-          method: 'POST',
-          signal: controller.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            content: text.slice(0, 1950),
-          }),
-        });
-        discordSent = dcRes.ok;
-        if (!dcRes.ok) notes.push(`Discord HTTP ${dcRes.status}`);
-      } finally {
-        clearTimeout(timer);
+      for (let i = 0; i < dcChunks.length; i++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6500);
+        try {
+          const dcRes = await fetch(discordUrl, {
+            method: 'POST',
+            signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              content: dcChunks[i],
+            }),
+          });
+          if (dcRes.ok) {
+            sentCount++;
+          } else {
+            notes.push(`Discord HTTP ${dcRes.status} (bagian ${i + 1}/${dcChunks.length})`);
+            break;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+        if (i < dcChunks.length - 1) {
+          await sleepMs(250);
+        }
+      }
+      discordParts = sentCount;
+      discordSent = sentCount > 0 && sentCount === dcChunks.length;
+      if (discordSent) {
+        notes.push(
+          dcChunks.length > 1
+            ? `Discord terkirim utuh (${dcChunks.length} bagian)`
+            : 'Discord terkirim'
+        );
       }
     } catch {
       notes.push('Discord gagal dihubungi');
@@ -998,6 +1171,8 @@ export async function dispatchServerNotifications(text: string): Promise<{
   return {
     telegramSent,
     discordSent,
+    telegramParts,
+    discordParts,
     message: notes.length > 0 ? notes.join(' | ') : 'Notifikasi terkirim.',
   };
 }
@@ -1215,16 +1390,24 @@ export async function executeCronScan(
             name: i.name,
             tradingDay: i.tradingDaysSinceIpo ?? 1,
             livePrice: i.livePrice ?? 0,
+            ipoPrice: i.ipoPriceMax ?? i.ipoPriceMin ?? null,
+            gainFromIpoPct: i.gainFromIpoPct ?? null,
+            athPrice: i.athPrice ?? null,
+            drawdownFromAthPct: i.drawdownFromAthPct ?? null,
             urgency: i.exitAlert?.urgency ?? 'WASPADA_DISTRIBUSI',
+            dangerScore: i.exitAlert?.dangerScore ?? 0,
             headline: i.exitAlert?.headline ?? i.autoVerdictLabel,
+            actionPlan: i.exitAlert?.actionPlan ?? '',
             trailingStopPrice: i.exitAlert?.trailingStopPrice ?? i.livePrice ?? 0,
             triggers: i.exitAlert?.triggers ?? [],
+            brokerCheckReminder: i.exitAlert?.brokerCheckReminder ?? '',
           })),
           activeNewListings: ipoDiscovery.activeNewListings.map((i) => ({
             symbol: i.symbol,
             name: i.name,
             tradingDay: i.tradingDaysSinceIpo ?? 1,
             livePrice: i.livePrice ?? 0,
+            gainFromIpoPct: i.gainFromIpoPct ?? null,
             autoVerdictLabel: i.autoVerdictLabel,
             autoDecisionSummary: i.autoDecisionSummary,
           })),
@@ -1233,6 +1416,8 @@ export async function executeCronScan(
             name: i.name,
             priceRangeText: i.priceRangeText,
             ipoValueBillionIdr: i.ipoValueBillionIdr,
+            estimatedAraPrice: i.estimatedAraPrice ?? null,
+            araLimitPct: i.araLimitPct ?? null,
             autoVerdictLabel: i.autoVerdictLabel,
             autoDecisionSummary: i.autoDecisionSummary,
           })),

@@ -19,7 +19,13 @@ export function BuffettValueView({
   onAddToPortfolio,
 }: BuffettValueViewProps) {
   const [mode, setMode] = useState<BuffettFilterMode>('BUY');
-  const [affordableOnly, setAffordableOnly] = useState(false);
+  const [affordableOnly, setAffordableOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pilar_idx_under2m_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
 
@@ -41,7 +47,7 @@ export function BuffettValueView({
     return sortedStocks.filter((s) => {
       if (mode === 'BUY' && s.buffett.grade !== 'BELI_DISKON') return false;
       if (mode === 'QUALITY' && s.buffett.grade === 'BUKAN_BUFFETT') return false;
-      if (affordableOnly && s.lastClose > 1500) return false;
+      if (affordableOnly && s.lastClose > 3000) return false;
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) return false;
       return true;
     });
@@ -203,14 +209,24 @@ export function BuffettValueView({
 
             <button
               type="button"
-              onClick={() => setAffordableOnly((prev) => !prev)}
+              onClick={() =>
+                setAffordableOnly((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem('pilar_idx_under2m_v1', next ? '1' : '0');
+                  } catch {
+                    // ignore storage errors
+                  }
+                  return next;
+                })
+              }
               className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 affordableOnly
                   ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500/70 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
               }`}
             >
-              {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 1.500)' : 'Modal < 2 Jt (≤ Rp 1.500)'}
+              {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 3.000)' : 'Modal < 2 Jt (≤ Rp 3.000)'}
             </button>
 
             <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800/80">

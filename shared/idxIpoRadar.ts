@@ -716,11 +716,11 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
         } else {
           recentListings.push(item);
         }
-        // Surface early exit alert for any IPO within its first 90 trading sessions (covers RLCO-style multi-ARA peaks too)
+        // Surface early exit alert for any IPO within its first 150 trading sessions (~7 months, covering all active semester IPOs)
         if (
           item.exitAlert &&
           item.exitAlert.urgency !== 'AMAN_TAHAN' &&
-          (item.tradingDaysSinceIpo ?? 999) <= 90
+          (item.tradingDaysSinceIpo ?? 999) <= 150
         ) {
           exitAlerts.push(item);
         }
@@ -738,11 +738,19 @@ export async function discoverAndAnalyzeIpos(forceRefresh = false): Promise<Auto
     }
 
     exitAlerts.sort((a, b) => {
+      const aEarly = (a.tradingDaysSinceIpo ?? 999) <= 30 ? 1 : 0;
+      const bEarly = (b.tradingDaysSinceIpo ?? 999) <= 30 ? 1 : 0;
+      if (bEarly !== aEarly) return bEarly - aEarly;
+
       const urgRank = (u?: string) =>
         u === 'KELUAR_DARURAT' ? 3 : u === 'WASPADA_DISTRIBUSI' ? 2 : 1;
-      const diff = urgRank(b.exitAlert?.urgency) - urgRank(a.exitAlert?.urgency);
-      if (diff !== 0) return diff;
-      return (a.tradingDaysSinceIpo ?? 99) - (b.tradingDaysSinceIpo ?? 99);
+      const urgDiff = urgRank(b.exitAlert?.urgency) - urgRank(a.exitAlert?.urgency);
+      if (urgDiff !== 0) return urgDiff;
+
+      const scoreDiff = (b.exitAlert?.dangerScore ?? 0) - (a.exitAlert?.dangerScore ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+
+      return (a.tradingDaysSinceIpo ?? 999) - (b.tradingDaysSinceIpo ?? 999);
     });
     activeNewListings.sort((a, b) => (a.tradingDaysSinceIpo ?? 99) - (b.tradingDaysSinceIpo ?? 99));
     upcomingIpos.sort((a, b) => {

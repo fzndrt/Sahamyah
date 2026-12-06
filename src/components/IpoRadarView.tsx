@@ -210,20 +210,47 @@ export function IpoRadarView() {
 
   const telegramPreviewText = useMemo(() => {
     if (!autoRadar) return '';
-    const lines: string[] = ['RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:'];
+    const lines: string[] = ['[5] RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:'];
     if (autoRadar.exitAlerts && autoRadar.exitAlerts.length > 0) {
-      lines.push('ALERT KELUAR IPO (DETEKSI DINI BANDAR / DANA BESAR KELUAR):');
+      lines.push(
+        `ALERT KELUAR IPO — DETEKSI DINI BANDAR / DANA BESAR KELUAR (${autoRadar.exitAlerts.length}):`
+      );
       autoRadar.exitAlerts.slice(0, 5).forEach((item) => {
         const tag =
           item.exitAlert?.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
+        const ipoRef = item.ipoPriceMax ?? item.ipoPriceMin;
+        const vsIpo =
+          ipoRef !== null && item.gainFromIpoPct !== null
+            ? `vs IPO ${formatRp(ipoRef)} (${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}%)`
+            : '';
+        const vsAth =
+          item.athPrice !== null && item.drawdownFromAthPct !== null
+            ? `${item.drawdownFromAthPct.toFixed(1)}% dr ATH ${formatRp(item.athPrice)}`
+            : '';
+        const ctx = [vsIpo, vsAth].filter(Boolean).join(' · ');
+        const triggers =
+          item.exitAlert && item.exitAlert.triggers.length > 0
+            ? item.exitAlert.triggers.slice(0, 2).join(' · ')
+            : item.autoVerdictLabel;
         lines.push(
-          `- [IPO ${tag} H+${item.tradingDaysSinceIpo ?? 1}] ${item.symbol} (${
+          `- [IPO ${tag} H+${item.tradingDaysSinceIpo ?? 1} | Skor Bahaya ${item.exitAlert?.dangerScore ?? 0}] ${item.symbol}: ${
             item.livePrice ? formatRp(item.livePrice) : '—'
-          }) | Trailing Stop ${
+          }${ctx ? ` (${ctx})` : ''} | Trailing Stop ${
             item.exitAlert ? formatRp(item.exitAlert.trailingStopPrice) : '—'
-          } | ${item.exitAlert?.triggers[0] || item.autoVerdictLabel}`
+          }`
         );
+        lines.push(`  Pemicu: ${triggers}`);
+        if (item.exitAlert?.actionPlan) {
+          lines.push(`  Aksi Keluar: ${item.exitAlert.actionPlan}`);
+        }
       });
+      lines.push(
+        '  Cek Broker: Pantau Broker Summary Underwriter & Foreign Net Sell di sekuritas — jangan tunggu ARB jika bid menipis.'
+      );
+    } else {
+      lines.push(
+        '- ALERT KELUAR IPO: Semua emiten IPO aktif terpantau aman (belum ada sinyal distribusi bandar / jebol trailing stop).'
+      );
     }
     if (autoRadar.activeNewListings.length > 0) {
       autoRadar.activeNewListings.slice(0, 4).forEach((item) => {
@@ -235,7 +262,14 @@ export function IpoRadarView() {
     }
     if (autoRadar.upcomingIpos.length > 0) {
       autoRadar.upcomingIpos.slice(0, 4).forEach((item) => {
-        lines.push(item.telegramLine);
+        const araText =
+          item.estimatedAraPrice && item.araLimitPct
+            ? ` · Est. ARA H1 ${formatRp(item.estimatedAraPrice)} (+${item.araLimitPct}%)`
+            : '';
+        lines.push(`${item.telegramLine}${araText}`);
+        if (item.autoDecisionSummary) {
+          lines.push(`  Catatan: ${item.autoDecisionSummary}`);
+        }
       });
     }
     return lines.join('\n');

@@ -460,6 +460,8 @@ export interface CronScanReport {
   notifications: {
     telegramSent: boolean;
     discordSent: boolean;
+    telegramParts?: number;
+    discordParts?: number;
     message?: string;
   };
   ipoRadar?: {
@@ -468,16 +470,24 @@ export interface CronScanReport {
       name: string;
       tradingDay: number;
       livePrice: number;
+      ipoPrice: number | null;
+      gainFromIpoPct: number | null;
+      athPrice: number | null;
+      drawdownFromAthPct: number | null;
       urgency: IpoExitUrgency;
+      dangerScore: number;
       headline: string;
+      actionPlan: string;
       trailingStopPrice: number;
       triggers: string[];
+      brokerCheckReminder: string;
     }>;
     activeNewListings: Array<{
       symbol: string;
       name: string;
       tradingDay: number;
       livePrice: number;
+      gainFromIpoPct: number | null;
       autoVerdictLabel: string;
       autoDecisionSummary: string;
     }>;
@@ -486,6 +496,8 @@ export interface CronScanReport {
       name: string;
       priceRangeText: string;
       ipoValueBillionIdr: number | null;
+      estimatedAraPrice: number | null;
+      araLimitPct: number | null;
       autoVerdictLabel: string;
       autoDecisionSummary: string;
     }>;

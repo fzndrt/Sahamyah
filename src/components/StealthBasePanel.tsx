@@ -160,7 +160,26 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [bucketFilter, setBucketFilter] = useState<BucketFilter>('ALL');
+  const [affordableOnly, setAffordableOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pilar_idx_under2m_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+
+  const toggleAffordable = () => {
+    setAffordableOnly((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('pilar_idx_under2m_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const [auditQuery, setAuditQuery] = useState('');
   const [auditLoading, setAuditLoading] = useState(false);
@@ -265,10 +284,11 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
   };
 
   const filteredCandidates = useMemo(() => {
-    const list = data?.candidates ?? [];
+    const raw = data?.candidates ?? [];
+    const list = affordableOnly ? raw.filter((c) => c.lastPrice <= 3000) : raw;
     if (bucketFilter === 'ALL') return list;
     return list.filter((c) => c.bucket === bucketFilter);
-  }, [data, bucketFilter]);
+  }, [data, bucketFilter, affordableOnly]);
 
   const selected = useMemo(() => {
     if (!data || data.candidates.length === 0) return null;
@@ -433,7 +453,20 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
             </p>
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleAffordable}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                affordableOnly
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 3.000)' : 'Modal < 2 Jt (≤ Rp 3.000)'}
+            </button>
+
+            <div className="flex items-center gap-1 overflow-x-auto border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950">
             {(
               [
                 { id: 'ALL', label: `Semua (${data?.candidates.length ?? 0})` },
@@ -464,6 +497,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                 {tab.label}
               </button>
             ))}
+            </div>
           </div>
         </div>
 
@@ -536,7 +570,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                               : 'text-red-600 dark:text-red-400'
                           }`}
                         >
-                          {formatSignedPct(item.changePct)}
+                          {formatSignedPct(item.changePct)} · {formatRp(item.lastPrice * 100)}/lot
                         </div>
                       </td>
 
