@@ -20,12 +20,14 @@ import {
   formatSignedPct,
   formatWibTime,
 } from '../lib/formatters.ts';
+import { StealthBasePanel } from './StealthBasePanel.tsx';
 
 interface AcquisitionRadarViewProps {
   onInspectSymbol: (symbol: string) => void;
 }
 
 type PhaseFilter = 'ALL' | 'EARLY' | 'CONFIRMATION' | 'LATE';
+type RadarSubMode = 'CORPORATE_NEWS' | 'STEALTH_BASE';
 
 function getPhaseTextClass(phase: AcquisitionPhase): string {
   switch (phase) {
@@ -197,6 +199,7 @@ function MiniStructureChart({
 }
 
 export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewProps) {
+  const [subMode, setSubMode] = useState<RadarSubMode>('CORPORATE_NEWS');
   const [data, setData] = useState<AcquisitionRadarResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -347,6 +350,41 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
 
   return (
     <div className="space-y-6">
+      {/* Clean Non-Overlapping 2-Mode Switcher */}
+      <div className="flex flex-col gap-2 border border-slate-200 bg-white p-2 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setSubMode('CORPORATE_NEWS')}
+            className={`rounded px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              subMode === 'CORPORATE_NEWS'
+                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+            }`}
+          >
+            Katalis Berita Korporasi (Sudah Diumumkan)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('STEALTH_BASE')}
+            className={`rounded px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              subMode === 'STEALTH_BASE'
+                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+            }`}
+          >
+            Stealth Base Mingguan 2-Tahap (Pra-Berita &amp; Compounder)
+          </button>
+        </div>
+        <span className="px-2 text-[11px] text-slate-500 dark:text-slate-400">
+          Dua radar terpisah — tidak saling mencampur sinyal
+        </span>
+      </div>
+
+      {subMode === 'STEALTH_BASE' ? (
+        <StealthBasePanel onInspectSymbol={onInspectSymbol} />
+      ) : (
+        <>
       {/* Summary Telemetry Strip (Zero Pills, Pure Typography + Tabular Nums) */}
       <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="grid grid-cols-2 divide-y divide-slate-200 lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
@@ -859,6 +897,8 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
             </div>
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

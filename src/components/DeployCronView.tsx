@@ -142,7 +142,7 @@ export function DeployCronView() {
             Uji Langsung Endpoint Cronjob (Ping 5-Menit &amp; Laporan Lengkap)
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Memindai 108 emiten likuid BEI plus radar aksi korporasi terpisah: Tangga Naik 5-Menit, BSJP Trio (Akumulasi Diam · Momentum · Rebound), Multi-Bagger Audit Laporan Keuangan, Radar Dini Akuisisi &amp; Backdoor Listing (Pola MGLV Awal), Value Buffett, dan Alert Keluar IPO.
+            Memindai 108 emiten likuid BEI plus radar korporasi &amp; mingguan terpisah: Tangga Naik 5-Menit, BSJP Trio, Multi-Bagger Audit Laporan Keuangan, Akuisisi &amp; Backdoor [3C], Stealth Base Mingguan 2-Tahap [3D] (Keranjang A &amp; B), Value Buffett, dan Alert Keluar IPO.
           </p>
         </div>
 

@@ -508,6 +508,25 @@ export interface CronScanReport {
     headline: string;
     newsTitle: string;
   }>;
+  stealthBaseRadar?: Array<{
+    symbol: string;
+    name: string;
+    lastPrice: number;
+    changePct: number;
+    status: StealthBaseStatus;
+    bucket: StealthBaseBucket;
+    bucketLabel: string;
+    volSurge4wVs20w: number;
+    upDownVolRatio8w: number;
+    gainFrom52wLowPct: number;
+    marketCapTrillionIdr: number | null;
+    insiderPct: number | null;
+    roePct: number | null;
+    revenueGrowthPct: number | null;
+    earningsGrowthPct: number | null;
+    trailingStopWeeklyEma20: number;
+    stage2Reason: string;
+  }>;
 }
 
 export type IpoDecisionVerdict =
@@ -844,6 +863,69 @@ export interface AcquisitionRadarResponse {
   };
   candidates: AcquisitionCandidate[];
 }
+
+export type StealthBaseBucket =
+  | 'BACKDOOR_CANGKANG'
+  | 'COMPOUNDER_FUNDAMENTAL'
+  | 'SWING_BIASA';
+
+export type StealthBaseStatus = 'TRIGGER_AKTIF' | 'SIAGA_BASE';
+
+export interface StealthBaseCandidate {
+  symbol: string;
+  name: string;
+  sector: string;
+  lastDate: string;
+  lastPrice: number;
+  changePct: number;
+  status: StealthBaseStatus;
+  statusLabel: string;
+  bucket: StealthBaseBucket;
+  bucketLabel: string;
+  volSurge4wVs20w: number;
+  upDownVolRatio8w: number;
+  ema10w: number;
+  ema20w: number;
+  low52w: number;
+  high52w: number;
+  gainFrom52wLowPct: number;
+  ret20wPct: number;
+  marketCapTrillionIdr: number | null;
+  insiderPct: number | null;
+  peRatio: number | null;
+  pbvRatio: number | null;
+  roePct: number | null;
+  derRatio: number | null;
+  revenueGrowthPct: number | null;
+  earningsGrowthPct: number | null;
+  dividendYieldPct: number | null;
+  hasCorporateNews: boolean;
+  stage1Score: number;
+  stage1Total: number;
+  stage1Checks: ConfluenceCheck[];
+  stage2Reason: string;
+  actionGuide: string;
+  trailingStopWeeklyEma20: number;
+  cutLossBase: number;
+  weeklyCloses: Array<{ date: string; close: number; ema20w: number | null; volume: number }>;
+}
+
+export interface StealthBaseRadarResponse {
+  scannedAt: string;
+  cached: boolean;
+  stale: boolean;
+  provider: string;
+  totalScanned: number;
+  summary: {
+    activeTriggerCount: number;
+    watchBaseCount: number;
+    backdoorBucketCount: number;
+    compounderBucketCount: number;
+    swingBucketCount: number;
+  };
+  candidates: StealthBaseCandidate[];
+}
+
 
 
 

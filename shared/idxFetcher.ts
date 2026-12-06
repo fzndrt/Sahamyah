@@ -5,6 +5,7 @@ import { fetchSingleFundamental, fetchUniverseFundamentals } from './idxFundamen
 import { analyzeIndex, analyzeStock, type RawOhlcv } from './idxIndicators.ts';
 import { analyzeHistoricalIpo } from './idxIpo.ts';
 import { discoverAndAnalyzeIpos } from './idxIpoRadar.ts';
+import { scanStealthBaseRadar } from './idxStealthBaseRadar.ts';
 import {
   buildMacroRadarSummary,
   evaluateMacroDriver,
@@ -748,6 +749,26 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     lines.push('  Strategi Korporasi: Porsi kecil terukur, cek keterbukaan resmi IDX, dan WAJIB jaga Trailing Stop EMA20.');
   }
 
+  // [3D] STEALTH BASE MINGGUAN 2-TAHAP (HANYA KERANJANG A BACKDOOR & KERANJANG B COMPOUNDER — BEBAS SAHAM BIASA)
+  const stealthQualified = (report.stealthBaseRadar ?? []).filter(
+    (s) => s.bucket === 'BACKDOOR_CANGKANG' || s.bucket === 'COMPOUNDER_FUNDAMENTAL'
+  );
+  if (stealthQualified.length > 0) {
+    lines.push('');
+    lines.push(`[3D] STEALTH BASE MINGGUAN 2-TAHAP (VOLUME DASAR BANGUN — ${stealthQualified.length}):`);
+    stealthQualified.slice(0, 6).forEach((item) => {
+      const statusTag = item.status === 'TRIGGER_AKTIF' ? 'TRIGGER AKTIF' : 'SIAGA BASE';
+      const bucketTag =
+        item.bucket === 'BACKDOOR_CANGKANG'
+          ? 'KERANJANG A: CANGKANG/BACKDOOR'
+          : 'KERANJANG B: COMPOUNDER LABA';
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${statusTag} | ${bucketTag}] · Vol 4M ${item.volSurge4wVs20w}x · U/D 8M ${item.upDownVolRatio8w}x · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low | Trail EMA20M ${formatRupiah(item.trailingStopWeeklyEma20)}`
+      );
+    });
+    lines.push('  Pemisahan Otomatis: Saham biasa (Keranjang C) disaring keluar agar tidak bercampur. Wajib disiplin Cut Loss jika jebol base.');
+  }
+
   // [4] RADAR VALUE WARREN BUFFETT (ANTI-RUGI & COMPOUNDING)
   if (report.buffettCandidates && report.buffettCandidates.length > 0) {
     lines.push('');
@@ -996,6 +1017,14 @@ export async function executeCronScan(
     mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
   ]);
 
+  const stealthDiscovery =
+    mode === 'full'
+      ? await scanStealthBaseRadar(
+          forceDaily,
+          (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
+        ).catch(() => null)
+      : null;
+
   const buySetups = scan.stocks
     .filter((s) => s.signal === 'SETUP_BELI')
     .map((s) => ({
@@ -1227,6 +1256,27 @@ export async function executeCronScan(
           ema20: a.ema20,
           headline: a.headline,
           newsTitle: a.latestNews[0]?.title ?? '',
+        }))
+      : undefined,
+    stealthBaseRadar: stealthDiscovery
+      ? stealthDiscovery.candidates.slice(0, 12).map((s) => ({
+          symbol: s.symbol,
+          name: s.name,
+          lastPrice: s.lastPrice,
+          changePct: s.changePct,
+          status: s.status,
+          bucket: s.bucket,
+          bucketLabel: s.bucketLabel,
+          volSurge4wVs20w: s.volSurge4wVs20w,
+          upDownVolRatio8w: s.upDownVolRatio8w,
+          gainFrom52wLowPct: s.gainFrom52wLowPct,
+          marketCapTrillionIdr: s.marketCapTrillionIdr,
+          insiderPct: s.insiderPct,
+          roePct: s.roePct,
+          revenueGrowthPct: s.revenueGrowthPct,
+          earningsGrowthPct: s.earningsGrowthPct,
+          trailingStopWeeklyEma20: s.trailingStopWeeklyEma20,
+          stage2Reason: s.stage2Reason,
         }))
       : undefined,
   };

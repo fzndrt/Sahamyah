@@ -50,7 +50,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'daytrade', label: 'Day Trader 5m', icon: Zap },
   { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
   { id: 'buffett', label: 'Value Buffett', icon: Landmark },
-  { id: 'acquisition', label: 'Akuisisi & Backdoor', icon: Building2 },
+  { id: 'acquisition', label: 'Akuisisi & Stealth Base', icon: Building2 },
   { id: 'ipo', label: 'Radar IPO', icon: Rocket },
   { id: 'alerts', label: 'Alert Keluar', icon: ShieldAlert },
   { id: 'portfolio', label: 'Portofolio & Risiko', icon: Briefcase },

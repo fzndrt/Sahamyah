@@ -18,6 +18,10 @@ import {
 import { auditCustomDayTradeSymbols, scanIntradayDayTrade } from './shared/idxDayTrade.ts';
 import { discoverAndAnalyzeIpos } from './shared/idxIpoRadar.ts';
 import { fetchStockSentiment } from './shared/idxSentiment.ts';
+import {
+  auditSingleStealthBase,
+  scanStealthBaseRadar,
+} from './shared/idxStealthBaseRadar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -149,6 +153,30 @@ async function startServer() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Gagal memindai radar dini akuisisi / backdoor BEI';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/stealth-base', async (req, res) => {
+    try {
+      const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : '';
+      if (rawSymbol) {
+        const candidate = await auditSingleStealthBase(rawSymbol);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ candidate });
+        return;
+      }
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const acq = await discoverAcquisitionCandidates(false).catch(() => null);
+      const extraSymbols = (acq?.candidates ?? []).map((c) => c.symbol);
+      const result = await scanStealthBaseRadar(force, extraSymbols);
+      res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=900');
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memindai Radar Stealth Base Mingguan 2-Tahap BEI';
       res.status(400).json({ error: message });
     }
   });
