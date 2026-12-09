@@ -757,20 +757,34 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   );
   if (stealthQualified.length > 0) {
     lines.push('');
-    lines.push(`[3D] STEALTH BASE MINGGUAN 2-TAHAP (VOLUME DASAR BANGUN — ${stealthQualified.length}):`);
-    stealthQualified.slice(0, 6).forEach((item) => {
-      const statusTag = item.status === 'TRIGGER_AKTIF' ? 'TRIGGER AKTIF' : 'SIAGA BASE';
+    lines.push(`[3D] STEALTH BASE MINGGUAN 2-TAHAP (PANTAU PROGRES MINGGUAN & PRA-BERITA — ${stealthQualified.length}):`);
+    stealthQualified.slice(0, 8).forEach((item) => {
+      const stageTag =
+        item.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
+          ? `ARAH JELAS · BERTAHAN ${item.weeksInZone}M`
+          : item.convictionStage === 'TERKONFIRMASI_BERTAHAN'
+            ? `BERTAHAN ${item.weeksInZone}M`
+            : item.convictionStage === 'BARU_MASUK'
+              ? 'BARU MASUK M1'
+              : 'SIAGA BASE';
       const bucketTag =
         item.bucket === 'BACKDOOR_CANGKANG'
           ? 'KERANJANG A: CANGKANG/BACKDOOR'
           : 'KERANJANG B: COMPOUNDER LABA';
       const lotText = formatRupiah(item.lastPrice * 100);
       const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
+      const shellTag = item.discoverySource === 'AUTO_SHELL_BEI' ? ' | PRA-BERITA BEI' : '';
+      const trackText =
+        item.firstTriggerDate && item.firstTriggerPrice
+          ? ` · Masuk ${item.firstTriggerDate} (${formatRupiah(item.firstTriggerPrice)} -> ${
+              (item.gainSinceFirstTriggerPct ?? 0) >= 0 ? '+' : ''
+            }${(item.gainSinceFirstTriggerPct ?? 0).toFixed(1)}%)`
+          : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotText}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${statusTag} | ${bucketTag}${budgetTag}] · Vol 4M ${item.volSurge4wVs20w}x · U/D 8M ${item.upDownVolRatio8w}x · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low | Trail EMA20M ${formatRupiah(item.trailingStopWeeklyEma20)}`
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotText}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${stageTag} | ${bucketTag}${shellTag}${budgetTag}] · Vol 4M ${item.volSurge4wVs20w}x · U/D 8M ${item.upDownVolRatio8w}x${trackText} | Trail EMA20M ${formatRupiah(item.trailingStopWeeklyEma20)}`
       );
     });
-    lines.push('  Pemisahan Otomatis: Saham biasa (Keranjang C) disaring keluar agar tidak bercampur. Wajib disiplin Cut Loss jika jebol base.');
+    lines.push('  Panduan Keyakinan: BARU MASUK = tandai & pantau dulu; BERTAHAN 2M = mulai terbentuk; ARAH JELAS (>=3M naik rapi di atas EMA20M) = titik keyakinan mulai cicil bertahap.');
   }
 
   // [4] RADAR VALUE WARREN BUFFETT (ANTI-RUGI & COMPOUNDING)
@@ -1444,12 +1458,19 @@ export async function executeCronScan(
         }))
       : undefined,
     stealthBaseRadar: stealthDiscovery
-      ? stealthDiscovery.candidates.slice(0, 12).map((s) => ({
+      ? stealthDiscovery.candidates.slice(0, 14).map((s) => ({
           symbol: s.symbol,
           name: s.name,
           lastPrice: s.lastPrice,
           changePct: s.changePct,
           status: s.status,
+          convictionStage: s.convictionStage,
+          convictionLabel: s.convictionLabel,
+          weeksInZone: s.weeksInZone,
+          firstTriggerDate: s.firstTriggerDate,
+          firstTriggerPrice: s.firstTriggerPrice,
+          gainSinceFirstTriggerPct: s.gainSinceFirstTriggerPct,
+          discoverySource: s.discoverySource,
           bucket: s.bucket,
           bucketLabel: s.bucketLabel,
           volSurge4wVs20w: s.volSurge4wVs20w,

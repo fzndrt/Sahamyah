@@ -526,6 +526,13 @@ export interface CronScanReport {
     lastPrice: number;
     changePct: number;
     status: StealthBaseStatus;
+    convictionStage: StealthBaseConvictionStage;
+    convictionLabel: string;
+    weeksInZone: number;
+    firstTriggerDate: string | null;
+    firstTriggerPrice: number | null;
+    gainSinceFirstTriggerPct: number | null;
+    discoverySource: StealthBaseDiscoverySource;
     bucket: StealthBaseBucket;
     bucketLabel: string;
     volSurge4wVs20w: number;
@@ -883,6 +890,18 @@ export type StealthBaseBucket =
 
 export type StealthBaseStatus = 'TRIGGER_AKTIF' | 'SIAGA_BASE';
 
+export type StealthBaseConvictionStage =
+  | 'SIAP_EKSEKUSI_ARAH_JELAS'
+  | 'TERKONFIRMASI_BERTAHAN'
+  | 'BARU_MASUK'
+  | 'SIAGA_BASE';
+
+export type StealthBaseDiscoverySource =
+  | 'AUTO_SHELL_BEI'
+  | 'BERITA_KORPORASI'
+  | 'UNIVERSE_108'
+  | 'AUDIT_MANUAL';
+
 export interface StealthBaseCandidate {
   symbol: string;
   name: string;
@@ -892,6 +911,14 @@ export interface StealthBaseCandidate {
   changePct: number;
   status: StealthBaseStatus;
   statusLabel: string;
+  convictionStage: StealthBaseConvictionStage;
+  convictionLabel: string;
+  weeksInZone: number;
+  firstTriggerDate: string | null;
+  firstTriggerPrice: number | null;
+  gainSinceFirstTriggerPct: number | null;
+  higherLowCount: number;
+  discoverySource: StealthBaseDiscoverySource;
   bucket: StealthBaseBucket;
   bucketLabel: string;
   volSurge4wVs20w: number;
@@ -928,9 +955,13 @@ export interface StealthBaseRadarResponse {
   stale: boolean;
   provider: string;
   totalScanned: number;
+  autoShellScannedCount: number;
   summary: {
     activeTriggerCount: number;
     watchBaseCount: number;
+    directionClearCount: number;
+    multiWeekConfirmedCount: number;
+    autoShellDiscoveredCount: number;
     backdoorBucketCount: number;
     compounderBucketCount: number;
     swingBucketCount: number;

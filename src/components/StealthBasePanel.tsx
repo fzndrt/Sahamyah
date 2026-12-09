@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   StealthBaseBucket,
   StealthBaseCandidate,
+  StealthBaseConvictionStage,
   StealthBaseRadarResponse,
 } from '../../shared/idxTypes.ts';
 import {
@@ -46,14 +47,42 @@ function getBucketTextClass(bucket: StealthBaseBucket): string {
   }
 }
 
+function getConvictionTextClass(stage: StealthBaseConvictionStage): string {
+  switch (stage) {
+    case 'SIAP_EKSEKUSI_ARAH_JELAS':
+      return 'font-bold text-emerald-700 dark:text-emerald-400';
+    case 'TERKONFIRMASI_BERTAHAN':
+      return 'font-semibold text-blue-700 dark:text-blue-400';
+    case 'BARU_MASUK':
+      return 'font-semibold text-amber-700 dark:text-amber-400';
+    case 'SIAGA_BASE':
+      return 'font-medium text-slate-600 dark:text-slate-400';
+  }
+}
+
+function getConvictionShortTitle(item: StealthBaseCandidate): string {
+  switch (item.convictionStage) {
+    case 'SIAP_EKSEKUSI_ARAH_JELAS':
+      return `Arah Jelas · ${item.weeksInZone} Minggu`;
+    case 'TERKONFIRMASI_BERTAHAN':
+      return `Bertahan ${item.weeksInZone} Minggu`;
+    case 'BARU_MASUK':
+      return 'Baru Masuk (Minggu 1)';
+    case 'SIAGA_BASE':
+      return 'Siaga Base';
+  }
+}
+
 function WeeklyBaseChart({
   points,
   low52w,
   high52w,
+  firstTriggerDate,
 }: {
   points: StealthBaseCandidate['weeklyCloses'];
   low52w: number;
   high52w: number;
+  firstTriggerDate: string | null;
 }) {
   if (points.length < 5) {
     return (
@@ -91,17 +120,24 @@ function WeeklyBaseChart({
     .filter(Boolean)
     .join(' ');
 
+  const triggerIdx = firstTriggerDate
+    ? points.findIndex((p) => p.date === firstTriggerDate)
+    : -1;
+
   const last = points[points.length - 1];
   const aboveEma = last.ema20w != null && last.close >= last.ema20w;
 
   return (
     <div className="border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="font-semibold text-slate-800 dark:text-slate-200">
             Struktur Base Mingguan (52 Minggu)
           </span>
-          <span className="text-emerald-700 dark:text-emerald-400">― EMA20 Mingguan (Trail)</span>
+          <span className="text-emerald-700 dark:text-emerald-400">― EMA20M</span>
+          {triggerIdx >= 0 && (
+            <span className="text-amber-700 dark:text-amber-400">● Titik Awal Masuk Zona</span>
+          )}
         </div>
         <div className="font-mono tabular-nums">
           52W Low {formatRp(low52w)} · High {formatRp(high52w)}
@@ -127,6 +163,18 @@ function WeeklyBaseChart({
             strokeWidth="1"
           />
         ))}
+        {triggerIdx >= 0 && (
+          <line
+            x1={xOf(triggerIdx)}
+            y1={padY}
+            x2={xOf(triggerIdx)}
+            y2={height - padY}
+            stroke="#d97706"
+            strokeDasharray="3 3"
+            strokeOpacity="0.6"
+            strokeWidth="1.2"
+          />
+        )}
         {ema20Points && (
           <polyline
             fill="none"
@@ -143,11 +191,26 @@ function WeeklyBaseChart({
           className={aboveEma ? 'dark:stroke-slate-100' : 'dark:stroke-red-400'}
           strokeWidth="2"
         />
+        {triggerIdx >= 0 && (
+          <circle
+            cx={xOf(triggerIdx)}
+            cy={yOf(points[triggerIdx].close)}
+            r="4.5"
+            fill="#d97706"
+            stroke="#ffffff"
+            strokeWidth="1.5"
+          />
+        )}
       </svg>
 
       <div className="mt-1 flex items-center justify-between font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
         <span>{points[0]?.date}</span>
-        <span>Minggu terakhir: {last?.date}</span>
+        {triggerIdx >= 0 && (
+          <span className="text-amber-700 dark:text-amber-400">
+            Mulai zona: {firstTriggerDate} ({formatRp(points[triggerIdx].close)})
+          </span>
+        )}
+        <span>Terakhir: {last?.date}</span>
       </div>
     </div>
   );
@@ -160,6 +223,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [bucketFilter, setBucketFilter] = useState<BucketFilter>('ALL');
+  const [preNewsOnly, setPreNewsOnly] = useState(false);
   const [affordableOnly, setAffordableOnly] = useState<boolean>(() => {
     try {
       return localStorage.getItem('pilar_idx_under2m_v1') === '1';
@@ -246,9 +310,14 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
             stale: false,
             provider: 'Audit Manual Stealth Base 2-Tahap',
             totalScanned: 1,
+            autoShellScannedCount: 0,
             summary: {
               activeTriggerCount: audited.status === 'TRIGGER_AKTIF' ? 1 : 0,
               watchBaseCount: audited.status === 'SIAGA_BASE' ? 1 : 0,
+              directionClearCount:
+                audited.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS' ? 1 : 0,
+              multiWeekConfirmedCount: audited.weeksInZone >= 2 ? 1 : 0,
+              autoShellDiscoveredCount: audited.discoverySource === 'AUTO_SHELL_BEI' ? 1 : 0,
               backdoorBucketCount: audited.bucket === 'BACKDOOR_CANGKANG' ? 1 : 0,
               compounderBucketCount: audited.bucket === 'COMPOUNDER_FUNDAMENTAL' ? 1 : 0,
               swingBucketCount: audited.bucket === 'SWING_BIASA' ? 1 : 0,
@@ -266,6 +335,13 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
           summary: {
             activeTriggerCount: nextList.filter((c) => c.status === 'TRIGGER_AKTIF').length,
             watchBaseCount: nextList.filter((c) => c.status === 'SIAGA_BASE').length,
+            directionClearCount: nextList.filter(
+              (c) => c.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
+            ).length,
+            multiWeekConfirmedCount: nextList.filter((c) => c.weeksInZone >= 2).length,
+            autoShellDiscoveredCount: nextList.filter(
+              (c) => c.discoverySource === 'AUTO_SHELL_BEI'
+            ).length,
             backdoorBucketCount: nextList.filter((c) => c.bucket === 'BACKDOOR_CANGKANG').length,
             compounderBucketCount: nextList.filter((c) => c.bucket === 'COMPOUNDER_FUNDAMENTAL')
               .length,
@@ -274,6 +350,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
         };
       });
       setBucketFilter('ALL');
+      setPreNewsOnly(false);
       setSelectedSymbol(audited.symbol);
       setAuditQuery('');
     } catch (err) {
@@ -285,10 +362,13 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
 
   const filteredCandidates = useMemo(() => {
     const raw = data?.candidates ?? [];
-    const list = affordableOnly ? raw.filter((c) => c.lastPrice <= 3000) : raw;
+    let list = affordableOnly ? raw.filter((c) => c.lastPrice <= 3000) : raw;
+    if (preNewsOnly) {
+      list = list.filter((c) => c.discoverySource === 'AUTO_SHELL_BEI');
+    }
     if (bucketFilter === 'ALL') return list;
     return list.filter((c) => c.bucket === bucketFilter);
-  }, [data, bucketFilter, affordableOnly]);
+  }, [data, bucketFilter, affordableOnly, preNewsOnly]);
 
   const selected = useMemo(() => {
     if (!data || data.candidates.length === 0) return null;
@@ -312,7 +392,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
               {loading ? '—' : data?.summary.backdoorBucketCount ?? 0}
             </p>
             <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              MCap ≤ Rp 5 T + Insider ≥ 55% / Katalis
+              Termasuk {data?.summary.autoShellDiscoveredCount ?? 0} cangkang pra-berita seluruh BEI
             </p>
           </div>
 
@@ -330,13 +410,15 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
 
           <div className="p-4 sm:p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Keranjang C · Swing Biasa
+              Arah Jelas (≥3M) / Bertahan ≥2M
             </p>
-            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-700 dark:text-slate-300">
-              {loading ? '—' : data?.summary.swingBucketCount ?? 0}
+            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-700 dark:text-blue-400">
+              {loading
+                ? '—'
+                : `${data?.summary.directionClearCount ?? 0} / ${data?.summary.multiWeekConfirmedCount ?? 0}`}
             </p>
             <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Dipisah Otomatis (Tidak Masuk Telegram)
+              Dipantau terus sampai arah naik terkonfirmasi
             </p>
           </div>
 
@@ -374,11 +456,10 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
         <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
           <div className="p-5 lg:col-span-7">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Saringan 2-Tahap Anti-Tercampur (Teruji Historis di MGLV, PACK, KARW, DNET, CPIN, UNTR)
+              Pemantau Multi-Minggu + Auto-Discovery Cangkang Pra-Berita Seluruh BEI
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              <span className="font-semibold text-slate-900 dark:text-slate-100">Tahap 1 (Deteksi Volume Dasar Mingguan):</span> menangkap saham yang volumenya bangun dari tidur (Vol 4M ≥ 1,8x rata-rata 20M, Up/Down Vol 8M ≥ 1,6x) di atas EMA10/20 Mingguan dan masih dekat dasar (+8% s/d +95% dari 52W Low).{' '}
-              <span className="font-semibold text-slate-900 dark:text-slate-100">Tahap 2 (Pemisah Bahan Bakar):</span> otomatis memisahkan ke <strong>Keranjang A</strong> (Cangkang/Backdoor), <strong>Keranjang B</strong> (Compounder Laba), dan <strong>Keranjang C</strong> (Swing Biasa) agar saham biasa tidak pernah bercampur dengan kandidat multi-bagger.
+              Memindai otomatis 108 saham likuid, emiten berita korporasi, <strong>plus saham cangkang kecil seluruh BEI (MCap ≤ Rp 5 T)</strong> yang volumenya tiba-tiba bangun sebelum berita keluar. Setiap saham yang masuk zona terus dipantau hingga 20 minggu ke belakang: dari <strong>Baru Masuk (M1)</strong> → <strong>Bertahan 2M</strong> → <strong>Arah Jelas (≥3M naik di atas EMA20M)</strong> sebagai titik keyakinan mulai cicil beli.
             </p>
           </div>
 
@@ -446,10 +527,10 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
         <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Hasil Pemindaian Stealth Base Mingguan ({data?.totalScanned ?? 0} Emiten Dipindai)
+              Hasil Pemindaian Stealth Base Mingguan ({data?.totalScanned ?? 0} Emiten · +{data?.autoShellScannedCount ?? 0} Pra-Berita BEI)
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Filter per keranjang untuk memilih fokus Anda sendiri tanpa tercampur saham biasa.
+              Pantau progres durasi mingguan hingga arah naik benar-benar terlihat sebelum mulai cicil beli.
             </p>
           </div>
 
@@ -464,6 +545,20 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
               }`}
             >
               {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 3.000)' : 'Modal < 2 Jt (≤ Rp 3.000)'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPreNewsOnly((p) => !p)}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                preNewsOnly
+                  ? 'border-amber-600 bg-amber-50 text-amber-800 dark:border-amber-500/70 dark:bg-amber-950/50 dark:text-amber-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {preNewsOnly
+                ? `✓ Pra-Berita BEI (${data?.summary.autoShellDiscoveredCount ?? 0})`
+                : `Pra-Berita BEI (${data?.summary.autoShellDiscoveredCount ?? 0})`}
             </button>
 
             <div className="flex items-center gap-1 overflow-x-auto border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950">
@@ -516,20 +611,20 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
 
         {loading && !data ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            Memindai data mingguan 2 tahun (Tahap 1) lalu memisahkan bahan bakar fundamental &amp; struktur kepemilikan (Tahap 2)...
+            Memindai data mingguan 2 tahun + cangkang pra-berita seluruh BEI lalu melacak progres mingguannya...
           </div>
         ) : filteredCandidates.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            Belum ada emiten pada keranjang ini minggu ini — normal saat pasar defensif karena saringan mingguan ini sangat selektif. Gunakan <span className="font-semibold">Audit Manual</span> untuk memeriksa kode saham pilihan Anda.
+            Belum ada emiten pada filter ini minggu ini — normal saat pasar defensif karena saringan mingguan ini sangat selektif. Gunakan <span className="font-semibold">Audit Manual</span> untuk memeriksa kode saham pilihan Anda.
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[940px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[960px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                   <th className="px-4 py-2.5">Emiten</th>
                   <th className="px-4 py-2.5 text-right">Harga &amp; 1M</th>
-                  <th className="px-4 py-2.5">Status Tahap 1</th>
+                  <th className="px-4 py-2.5">Progres &amp; Durasi Zona</th>
                   <th className="px-4 py-2.5">Keranjang Tahap 2</th>
                   <th className="px-4 py-2.5 text-right">Vol 4M / U-D 8M</th>
                   <th className="px-4 py-2.5 text-right">MCap / Insider</th>
@@ -551,8 +646,15 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                       }`}
                     >
                       <td className="px-4 py-3">
-                        <div className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {item.symbol}
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {item.symbol}
+                          </span>
+                          {item.discoverySource === 'AUTO_SHELL_BEI' && (
+                            <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                              · Pra-Berita
+                            </span>
+                          )}
                         </div>
                         <div className="max-w-[180px] truncate text-[11px] text-slate-500 dark:text-slate-400">
                           {item.name}
@@ -575,17 +677,13 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                       </td>
 
                       <td className="px-4 py-3">
-                        <div
-                          className={
-                            item.status === 'TRIGGER_AKTIF'
-                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                              : 'font-medium text-slate-700 dark:text-slate-300'
-                          }
-                        >
-                          {item.status === 'TRIGGER_AKTIF' ? 'Trigger Aktif' : 'Siaga Base'}
+                        <div className={getConvictionTextClass(item.convictionStage)}>
+                          {getConvictionShortTitle(item)}
                         </div>
                         <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                          Tahap 1: {item.stage1Score}/{item.stage1Total} · +{item.gainFrom52wLowPct.toFixed(0)}% Low
+                          {item.firstTriggerDate && item.firstTriggerPrice
+                            ? `Sejak ${item.firstTriggerDate} (${formatRp(item.firstTriggerPrice)} → ${formatSignedPct(item.gainSinceFirstTriggerPct ?? 0)})`
+                            : `Tahap 1: ${item.stage1Score}/${item.stage1Total} · +${item.gainFrom52wLowPct.toFixed(0)}% Low`}
                         </div>
                       </td>
 
@@ -693,6 +791,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                 points={selected.weeklyCloses}
                 low52w={selected.low52w}
                 high52w={selected.high52w}
+                firstTriggerDate={selected.firstTriggerDate}
               />
 
               <div className="grid grid-cols-2 gap-3 border-y border-slate-200 py-3.5 sm:grid-cols-3 dark:border-slate-800">
