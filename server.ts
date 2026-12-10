@@ -22,6 +22,10 @@ import {
   auditSingleStealthBase,
   scanStealthBaseRadar,
 } from './shared/idxStealthBaseRadar.ts';
+import {
+  auditSinglePreSurgeSymbol,
+  scanPreSurgeAfternoonRadar,
+} from './shared/idxPreSurgeRadar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -177,6 +181,28 @@ async function startServer() {
         err instanceof Error
           ? err.message
           : 'Gagal memindai Radar Stealth Base Mingguan 2-Tahap BEI';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/pre-surge-sore', async (req, res) => {
+    try {
+      const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : '';
+      if (rawSymbol) {
+        const candidate = await auditSinglePreSurgeSymbol(rawSymbol);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ candidate });
+        return;
+      }
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await scanPreSurgeAfternoonRadar(force);
+      res.setHeader('Cache-Control', 's-maxage=120, stale-while-revalidate=300');
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memindai Radar Pra-Lonjakan Sore (Pola 1)';
       res.status(400).json({ error: message });
     }
   });

@@ -3,6 +3,7 @@ import {
   Briefcase,
   Building2,
   Clock,
+  Crosshair,
   Landmark,
   Menu,
   Moon,
@@ -28,12 +29,14 @@ import { DeployCronView } from './components/DeployCronView.tsx';
 import { ExitAlertView } from './components/ExitAlertView.tsx';
 import { IpoRadarView } from './components/IpoRadarView.tsx';
 import { PortfolioRiskView } from './components/PortfolioRiskView.tsx';
+import { PreSurgeRadarView } from './components/PreSurgeRadarView.tsx';
 import { ScreenerView } from './components/ScreenerView.tsx';
 
 type NavTab =
   | 'screener'
   | 'daytrade'
   | 'bsjp'
+  | 'presurge'
   | 'buffett'
   | 'acquisition'
   | 'ipo'
@@ -49,6 +52,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'screener', label: 'Screener Swing', icon: Activity },
   { id: 'daytrade', label: 'Day Trader 5m', icon: Zap },
   { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
+  { id: 'presurge', label: 'Pra-Lonjakan Sore', icon: Crosshair },
   { id: 'buffett', label: 'Value Buffett', icon: Landmark },
   { id: 'acquisition', label: 'Akuisisi & Stealth Base', icon: Building2 },
   { id: 'ipo', label: 'Radar IPO', icon: Rocket },
@@ -473,6 +477,10 @@ export default function App() {
               onInspectStock={handleInspectStock}
               onAddToPortfolio={handleAddFromDetail}
             />
+          )}
+
+          {activeTab === 'presurge' && (
+            <PreSurgeRadarView onInspectSymbol={handleInspectAnySymbol} />
           )}
 
           {activeTab === 'buffett' && (

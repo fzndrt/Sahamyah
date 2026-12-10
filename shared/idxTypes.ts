@@ -546,6 +546,32 @@ export interface CronScanReport {
     trailingStopWeeklyEma20: number;
     stage2Reason: string;
   }>;
+  preSurgeRadar?: Array<{
+    symbol: string;
+    name: string;
+    lastPrice: number;
+    changePct: number;
+    subPattern: PreSurgeSubPattern;
+    subPatternLabel: string;
+    grade: PreSurgeGrade;
+    score: number;
+    totalChecks: number;
+    dryUpPct: number;
+    volRatio20d: number;
+    lastHourVolSharePct: number | null;
+    lastHourAction: string;
+    rsi14: number;
+    distToSupportPct: number;
+    distToEma20Pct: number;
+    floorDays: number;
+    peRatio: number | null;
+    roePct: number | null;
+    dividendYieldPct: number | null;
+    entryAreaMax: number;
+    cutLoss: number;
+    tp1: number;
+    brokerChecklist: string;
+  }>;
 }
 
 export type IpoDecisionVerdict =
@@ -969,6 +995,91 @@ export interface StealthBaseRadarResponse {
   candidates: StealthBaseCandidate[];
 }
 
+export type PreSurgeSubPattern = 'VOLUME_DRY_UP' | 'JENUH_TAMPUNG_SORE';
 
+export type PreSurgeGrade = 'SIAP_SORE' | 'PANTAU_1530';
 
+export type PreSurgeDiscoverySource = 'UNIVERSE_108' | 'ACTIVE_BEI_SCAN' | 'AUDIT_MANUAL';
 
+export interface PreSurgeDailyBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ema20: number | null;
+}
+
+export interface PreSurgeCandidate {
+  symbol: string;
+  name: string;
+  sector: string;
+  lastDate: string;
+  lastPrice: number;
+  changePct: number;
+  subPattern: PreSurgeSubPattern;
+  subPatternLabel: string;
+  grade: PreSurgeGrade;
+  gradeLabel: string;
+  discoverySource: PreSurgeDiscoverySource;
+  score: number;
+  totalChecks: number;
+  checks: ConfluenceCheck[];
+  // Key Pola 1 microstructure metrics
+  peakVol12d: number;
+  peakVolDate: string;
+  todayVol: number;
+  avgVol20d: number;
+  avgValue20Idr: number;
+  todayValueIdr: number;
+  dryUpPct: number; // % contraction vs 12d peak volume (e.g., 75% - 95% for COIN/DGNS)
+  volRatio20d: number; // todayVol / avgVol20d
+  lastHourVolSharePct: number | null; // % of today's volume occurring >= 14:45 WIB (e.g., 41% for HEAL)
+  lastHourAction: string;
+  rsi14: number;
+  ema20: number;
+  ema50: number;
+  support20: number;
+  distToSupportPct: number;
+  distToEma20Pct: number;
+  floorDays: number;
+  floorRange3dPct: number;
+  clvPct: number;
+  obvHolding: boolean;
+  // Fundamental safety shield
+  peRatio: number | null;
+  pbvRatio: number | null;
+  roePct: number | null;
+  dividendYieldPct: number | null;
+  fundamentalNote: string;
+  // Tight execution plan (15:00 - 15:45 WIB)
+  entryAreaMin: number;
+  entryAreaMax: number;
+  cutLoss: number;
+  tp1: number;
+  tp2: number;
+  riskPct: number;
+  rewardTp1Pct: number;
+  lotCostIdr: number;
+  headline: string;
+  brokerChecklist: string;
+  recentBars: PreSurgeDailyBar[];
+}
+
+export interface PreSurgeRadarResponse {
+  scannedAt: string;
+  cached: boolean;
+  stale: boolean;
+  provider: string;
+  totalScanned: number;
+  dynamicScannedCount: number;
+  summary: {
+    totalDetected: number;
+    readySoreCount: number;
+    watch1530Count: number;
+    volumeDryUpCount: number;
+    jenuhTampungCount: number;
+  };
+  candidates: PreSurgeCandidate[];
+}

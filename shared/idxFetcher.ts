@@ -5,6 +5,7 @@ import { fetchSingleFundamental, fetchUniverseFundamentals } from './idxFundamen
 import { analyzeIndex, analyzeStock, type RawOhlcv } from './idxIndicators.ts';
 import { analyzeHistoricalIpo } from './idxIpo.ts';
 import { discoverAndAnalyzeIpos } from './idxIpoRadar.ts';
+import { scanPreSurgeAfternoonRadar } from './idxPreSurgeRadar.ts';
 import { scanStealthBaseRadar } from './idxStealthBaseRadar.ts';
 import {
   buildMacroRadarSummary,
@@ -695,6 +696,36 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     lines.push('  Catatan: Akumulasi Diam = harga tenang tapi volume meledak >=1,8x (pola GPRA/FUTR). Wajib cek Broker Summary (YP/AK/BK/MG) jam 15:45 WIB.');
   }
 
+  // [2B] RADAR PRA-LONJAKAN SORE — POLA 1 (TERPISAH: VOLUME KERING COIN/DGNS & JENUH TAMPUNG HEAL/AUTO)
+  const preSurgeList = report.preSurgeRadar ?? [];
+  if (preSurgeList.length > 0) {
+    lines.push('');
+    lines.push(
+      `[2B] RADAR PRA-LONJAKAN SORE — POLA 1 (VOLUME KERING & JENUH TAMPUNG 15:00 WIB — ${preSurgeList.length}):`
+    );
+    preSurgeList.slice(0, 7).forEach((item) => {
+      const lotCost = formatRupiah(item.lastPrice * 100);
+      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
+      const patternTag =
+        item.subPattern === 'VOLUME_DRY_UP'
+          ? `VOL KERING -${item.dryUpPct}%`
+          : `JENUH RSI ${item.rsi14}`;
+      const soreTag =
+        item.lastHourVolSharePct !== null ? ` · Vol Jam Akhir ${item.lastHourVolSharePct}%` : '';
+      const gradeTag = item.grade === 'SIAP_SORE' ? 'SIAP SORE' : 'PANTAU 15:30';
+      const fundTag =
+        item.peRatio !== null || item.roePct !== null
+          ? ` | PER ${item.peRatio?.toFixed(1) ?? '-'}x · ROE ${item.roePct?.toFixed(0) ?? '-'}%`
+          : '';
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotCost}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${gradeTag} | ${patternTag}${budgetTag}] · Lantai ${item.floorDays}H (+${item.distToSupportPct.toFixed(1)}% Supp)${soreTag}${fundTag} | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
+      );
+    });
+    lines.push(
+      '  Cek 15:30 WIB: Untuk Volume Kering pastikan top buyer lonjakan lalu belum distribusi; untuk Jenuh Lantai pastikan Bid lantai tebal & tidak diguyur akhir sesi.'
+    );
+  }
+
   // [3] RADAR MULTI-BAGGER JANGKA MENENGAH (AUDIT LAPORAN KEUANGAN: SUPER-RUNNER FUNDAMENTAL vs POLA MGLV)
   if (report.multiBaggerCandidates.length > 0) {
     const fundamentalRunners = report.multiBaggerCandidates.filter(
@@ -921,6 +952,7 @@ export function buildIntraday5mAlertMessage(
     (item) => !item.isStaircase && item.setupType !== 'STAIRCASE_VWAP'
   );
   const silentAccumBsjp = report.bsjpCandidates.filter((item) => item.mode === 'AKUMULASI_DIAM');
+  const preSurgeReady = (report.preSurgeRadar ?? []).filter((item) => item.grade === 'SIAP_SORE');
   const ipoExits = (report.ipoRadar?.exitAlerts ?? []).filter(
     (item) => item.tradingDay <= 30 || item.dangerScore >= 5
   );
@@ -929,6 +961,7 @@ export function buildIntraday5mAlertMessage(
     staircases.length === 0 &&
     regularDayTrades.length === 0 &&
     silentAccumBsjp.length === 0 &&
+    preSurgeReady.length === 0 &&
     ipoExits.length === 0
   ) {
     return null; // Suppress noise on 5-minute pings when no live intraday trigger exists
@@ -970,6 +1003,22 @@ export function buildIntraday5mAlertMessage(
     silentAccumBsjp.slice(0, 4).forEach((item) => {
       lines.push(
         `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.grade}] · WR 6B ${item.winRateNextDayPct.toFixed(0)}% | TP1 ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
+      );
+    });
+  }
+
+  if (preSurgeReady.length > 0) {
+    lines.push('');
+    lines.push(`[RADAR PRA-LONJAKAN SORE — POLA 1 (VOLUME KERING & JENUH LANTAI — ${preSurgeReady.length})]:`);
+    preSurgeReady.slice(0, 5).forEach((item) => {
+      const patternTag =
+        item.subPattern === 'VOLUME_DRY_UP'
+          ? `VOL KERING -${item.dryUpPct}%`
+          : `JENUH RSI ${item.rsi14}`;
+      const soreTag =
+        item.lastHourVolSharePct !== null ? ` · Vol Sore ${item.lastHourVolSharePct}%` : '';
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${patternTag}${soreTag}] | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
       );
     });
   }
@@ -1199,11 +1248,23 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  const [scan, ipoDiscovery, dayTradeScan, acqDiscovery] = await Promise.all([
+  const wibHour = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      hour12: false,
+    }).format(new Date())
+  );
+  const isAfternoonWindow = wibHour >= 14 && wibHour <= 16;
+
+  const [scan, ipoDiscovery, dayTradeScan, acqDiscovery, preSurgeDiscovery] = await Promise.all([
     scanIdxMarket({ forceRefresh: forceDaily }),
     discoverAndAnalyzeIpos(mode === 'full' && forceDaily).catch(() => null),
     scanIntradayDayTrade(true).catch(() => null),
     mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
+    mode === 'full' || isAfternoonWindow
+      ? scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const stealthDiscovery =
@@ -1483,6 +1544,34 @@ export async function executeCronScan(
           earningsGrowthPct: s.earningsGrowthPct,
           trailingStopWeeklyEma20: s.trailingStopWeeklyEma20,
           stage2Reason: s.stage2Reason,
+        }))
+      : undefined,
+    preSurgeRadar: preSurgeDiscovery
+      ? preSurgeDiscovery.candidates.slice(0, 10).map((p) => ({
+          symbol: p.symbol,
+          name: p.name,
+          lastPrice: p.lastPrice,
+          changePct: p.changePct,
+          subPattern: p.subPattern,
+          subPatternLabel: p.subPatternLabel,
+          grade: p.grade,
+          score: p.score,
+          totalChecks: p.totalChecks,
+          dryUpPct: p.dryUpPct,
+          volRatio20d: p.volRatio20d,
+          lastHourVolSharePct: p.lastHourVolSharePct,
+          lastHourAction: p.lastHourAction,
+          rsi14: p.rsi14,
+          distToSupportPct: p.distToSupportPct,
+          distToEma20Pct: p.distToEma20Pct,
+          floorDays: p.floorDays,
+          peRatio: p.peRatio,
+          roePct: p.roePct,
+          dividendYieldPct: p.dividendYieldPct,
+          entryAreaMax: p.entryAreaMax,
+          cutLoss: p.cutLoss,
+          tp1: p.tp1,
+          brokerChecklist: p.brokerChecklist,
         }))
       : undefined,
   };
