@@ -210,93 +210,35 @@ export function IpoRadarView() {
 
   const telegramPreviewText = useMemo(() => {
     if (!autoRadar) return '';
-    const lines: string[] = ['[5] RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:'];
-    if (autoRadar.exitAlerts && autoRadar.exitAlerts.length > 0) {
-      lines.push(
-        `ALERT KELUAR IPO — DETEKSI DINI BANDAR / DANA BESAR KELUAR (${autoRadar.exitAlerts.length}):`
-      );
-      autoRadar.exitAlerts.slice(0, 5).forEach((item) => {
-        const tag =
-          item.exitAlert?.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
-        const ipoRef = item.ipoPriceMax ?? item.ipoPriceMin;
-        const vsIpo =
-          ipoRef !== null && item.gainFromIpoPct !== null
-            ? `vs IPO ${formatRp(ipoRef)} (${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}%)`
-            : '';
-        const vsAth =
-          item.athPrice !== null && item.drawdownFromAthPct !== null
-            ? `${item.drawdownFromAthPct.toFixed(1)}% dr ATH ${formatRp(item.athPrice)}`
-            : '';
-        const ctx = [vsIpo, vsAth].filter(Boolean).join(' · ');
-        const triggers =
-          item.exitAlert && item.exitAlert.triggers.length > 0
-            ? item.exitAlert.triggers.slice(0, 2).join(' · ')
-            : item.autoVerdictLabel;
-        lines.push(
-          `- [IPO ${tag} H+${item.tradingDaysSinceIpo ?? 1} | Skor Bahaya ${item.exitAlert?.dangerScore ?? 0}] ${item.symbol}: ${
-            item.livePrice ? formatRp(item.livePrice) : '—'
-          }${ctx ? ` (${ctx})` : ''} | Trailing Stop ${
-            item.exitAlert ? formatRp(item.exitAlert.trailingStopPrice) : '—'
-          }`
-        );
-        lines.push(`  Pemicu: ${triggers}`);
-        if (item.exitAlert?.actionPlan) {
-          lines.push(`  Aksi Keluar: ${item.exitAlert.actionPlan}`);
-        }
-      });
-      lines.push(
-        '  Cek Broker: Pantau Broker Summary Underwriter & Foreign Net Sell di sekuritas — jangan tunggu ARB jika bid menipis.'
-      );
-    } else {
-      lines.push(
-        '- ALERT KELUAR IPO: Semua emiten IPO aktif terpantau aman (belum ada sinyal distribusi bandar / jebol trailing stop).'
-      );
-    }
-    if (autoRadar.activeNewListings.length > 0) {
-      autoRadar.activeNewListings.slice(0, 4).forEach((item) => {
+    const lines: string[] = ['[3] RADAR IPO (AKAN / BARU MELANTAI):'];
+    const freshListings = autoRadar.activeNewListings
+      .filter((item) => (item.tradingDaysSinceIpo ?? 1) <= 5)
+      .slice(0, 3);
+    if (freshListings.length > 0) {
+      freshListings.forEach((item) => {
         lines.push(item.telegramLine);
         lines.push(`  Keputusan: ${item.autoDecisionSummary}`);
       });
-    } else {
-      lines.push('- Baru Melantai (H+1..H+15): Belum ada emiten baru melantai hari ini.');
     }
     if (autoRadar.upcomingIpos.length > 0) {
-      autoRadar.upcomingIpos.slice(0, 4).forEach((item) => {
+      autoRadar.upcomingIpos.slice(0, 3).forEach((item) => {
         const araText =
           item.estimatedAraPrice && item.araLimitPct
             ? ` · Est. ARA H1 ${formatRp(item.estimatedAraPrice)} (+${item.araLimitPct}%)`
             : '';
         lines.push(`${item.telegramLine}${araText}`);
-        if (item.autoDecisionSummary) {
-          lines.push(`  Catatan: ${item.autoDecisionSummary}`);
-        }
       });
+    }
+    if (freshListings.length === 0 && autoRadar.upcomingIpos.length === 0) {
+      lines.push('- Belum ada calon IPO / emiten baru melantai (H+1..H+5) saat ini.');
     }
     return lines.join('\n');
   }, [autoRadar]);
 
   return (
     <div className="space-y-6">
-      {/* 4-Column Auto IPO Radar Summary Strip */}
-      <div className="grid grid-cols-1 divide-y divide-slate-200 border border-slate-200 bg-white sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Alert Keluar IPO (Bandar/Dana Besar)
-          </div>
-          <div
-            className={`mt-1.5 font-mono text-2xl font-semibold tabular-nums ${
-              (autoRadar?.exitAlerts?.length ?? 0) > 0
-                ? 'text-red-700 dark:text-red-400'
-                : 'text-emerald-700 dark:text-emerald-400'
-            }`}
-          >
-            {autoRadar?.exitAlerts?.length ?? 0} alarm
-          </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Pantau ARA bongkar, lonjakan volume &amp; jebol Low
-          </div>
-        </div>
-
+      {/* 3-Column Auto IPO Radar Summary Strip */}
+      <div className="grid grid-cols-1 divide-y divide-slate-200 border border-slate-200 bg-white sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
         <div className="p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Baru Melantai (H+1 s/d H+15)
@@ -327,7 +269,7 @@ export function IpoRadarView() {
           </div>
           <div className="mt-1.5 flex items-center gap-1.5 font-mono text-sm font-semibold text-emerald-700 dark:text-emerald-400">
             <Send className="h-3.5 w-3.5" />
-            <span>Aktif Otomatis</span>
+            <span>Ringkas (Tanpa Alert Keluar IPO)</span>
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
             {autoRadar ? `Pindai ${formatWibTime(autoRadar.scannedAt)}` : 'Menyiapkan radar...'}
@@ -341,12 +283,11 @@ export function IpoRadarView() {
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
               <Rocket className="h-4 w-4 text-slate-600 dark:text-slate-400" />
-              Radar IPO Otomatis (Tanpa Input Manual — Terhubung ke Bot Telegram)
+              Radar IPO Otomatis (Ringkas — Terhubung ke Bot Telegram)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Sistem otomatis mencari saham yang akan &amp; sedang IPO di BEI, mengecek harga &amp;
-              volume live ke bursa, lalu mengirim keputusan Hold (ala RLCO) vs Jual Cepat (ala EMMI)
-              langsung ke Telegram setiap kali cronjob berjalan.
+              Otomatis memantau calon IPO (bookbuilding/e-IPO) dan emiten baru melantai (H+1..H+5)
+              tanpa spam peringatan keluar IPO di alert.
             </p>
           </div>
 
@@ -378,118 +319,6 @@ export function IpoRadarView() {
           </div>
         ) : autoRadar ? (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {/* 1.0: IPO Exit Alert (Early Big-Money / Bandar Dumping Detection) */}
-            <div className="p-6">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  <ShieldAlert className="h-4 w-4 text-red-600 dark:text-red-400" />
-                  Alert Keluar IPO — Deteksi Dini Guyuran Bandar / Dana Besar (H+1 s/d H+90)
-                </h3>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  {autoRadar.exitAlerts?.length ?? 0} alarm aktif
-                </span>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                Alarm otomatis menyala ke Telegram bila saham IPO mengalami{' '}
-                <strong className="text-slate-700 dark:text-slate-300">ARA bongkar</strong>,{' '}
-                <strong className="text-slate-700 dark:text-slate-300">
-                  turnover float meledak &ge;20%
-                </strong>
-                ,{' '}
-                <strong className="text-slate-700 dark:text-slate-300">
-                  lonjakan volume distribusi &ge;2,2x
-                </strong>
-                , atau{' '}
-                <strong className="text-slate-700 dark:text-slate-300">
-                  jebol Low kemarin / turun &ge;10% dari ATH
-                </strong>
-                . Karena feed bursa publik tidak menampilkan kode broker &amp; foreign net sell
-                menit-per-menit, tetap konfirmasi Broker Summary (Underwriter/AK/BK/YP) di sekuritas
-                saat alarm berbunyi.
-              </p>
-
-              {!autoRadar.exitAlerts || autoRadar.exitAlerts.length === 0 ? (
-                <p className="mt-2.5 text-xs text-emerald-700 dark:text-emerald-400">
-                  Belum ada emiten IPO aktif (H+1 s/d H+90) yang memicu alarm keluar darurat saat ini.
-                </p>
-              ) : (
-                <div className="mt-3 divide-y divide-slate-200 border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-                  {autoRadar.exitAlerts.map((item) => {
-                    const alert = item.exitAlert;
-                    const isEmergency = alert?.urgency === 'KELUAR_DARURAT';
-                    return (
-                      <div
-                        key={`exit-${item.symbol}`}
-                        className="flex flex-col gap-3 p-4 lg:flex-row lg:items-start lg:justify-between"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
-                              {item.symbol}
-                            </span>
-                            <span className="text-slate-500 dark:text-slate-400">
-                              H+{item.tradingDaysSinceIpo ?? 1}
-                            </span>
-                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                              ·
-                            </span>
-                            <span
-                              className={`font-bold ${
-                                isEmergency
-                                  ? 'text-red-700 dark:text-red-400'
-                                  : 'text-amber-700 dark:text-amber-400'
-                              }`}
-                            >
-                              {isEmergency ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI'}
-                            </span>
-                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                              ·
-                            </span>
-                            <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
-                              Trailing Stop:{' '}
-                              <strong className="text-red-700 dark:text-red-400">
-                                {alert ? formatRp(alert.trailingStopPrice) : '—'}
-                              </strong>
-                            </span>
-                          </div>
-                          {alert && (
-                            <ul className="space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
-                              {alert.triggers.slice(0, 2).map((t, idx) => (
-                                <li key={idx}>• {t}</li>
-                              ))}
-                            </ul>
-                          )}
-                          <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                            Aksi: {alert?.actionPlan}
-                          </p>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-4">
-                          <div className="text-right font-mono tabular-nums">
-                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                              {item.livePrice ? formatRp(item.livePrice) : '—'}
-                            </div>
-                            <div className="text-[11px] text-red-700 dark:text-red-400">
-                              {item.drawdownFromAthPct !== null
-                                ? `Dari ATH: ${item.drawdownFromAthPct.toFixed(1)}%`
-                                : ''}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => inspectDiscoveredStock(item)}
-                            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                          >
-                            Audit Detail
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
             {/* 1A: Active New Listings (Day 1..15) */}
             <div className="p-6">
               <div className="flex items-center justify-between gap-2">

@@ -52,7 +52,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'screener', label: 'Screener Swing', icon: Activity },
   { id: 'daytrade', label: 'Day Trader 5m', icon: Zap },
   { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
-  { id: 'presurge', label: 'Pra-Lonjakan Sore', icon: Crosshair },
+  { id: 'presurge', label: 'Peluang 1–2 Hari', icon: Crosshair },
   { id: 'buffett', label: 'Value Buffett', icon: Landmark },
   { id: 'acquisition', label: 'Akuisisi & Stealth Base', icon: Building2 },
   { id: 'ipo', label: 'Radar IPO', icon: Rocket },

@@ -168,7 +168,7 @@ function DryUpPriceVolumeChart({
 
       <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-slate-400 tabular-nums">
         <span>{bars[0]?.date}</span>
-        <span>Batang pendek di kanan = Volume Dry-Up (penjual habis peluru)</span>
+        <span>Batang hijau kanan = sesi terbaru (lonjakan menyala atau volume kering)</span>
         <span>{bars[bars.length - 1]?.date}</span>
       </div>
     </div>
@@ -237,13 +237,14 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             scannedAt: new Date().toISOString(),
             cached: false,
             stale: false,
-            provider: 'Audit Manual Pola 1',
+            provider: 'Audit Manual Peluang 1–2H',
             totalScanned: 1,
             dynamicScannedCount: 0,
             summary: {
               totalDetected: 1,
               readySoreCount: audited.grade === 'SIAP_SORE' ? 1 : 0,
               watch1530Count: audited.grade === 'PANTAU_1530' ? 1 : 0,
+              ignition12hCount: audited.subPattern === 'IGNITION_1_2H' ? 1 : 0,
               volumeDryUpCount: audited.subPattern === 'VOLUME_DRY_UP' ? 1 : 0,
               jenuhTampungCount: audited.subPattern === 'JENUH_TAMPUNG_SORE' ? 1 : 0,
             },
@@ -261,6 +262,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             totalDetected: nextList.length,
             readySoreCount: nextList.filter((c) => c.grade === 'SIAP_SORE').length,
             watch1530Count: nextList.filter((c) => c.grade === 'PANTAU_1530').length,
+            ignition12hCount: nextList.filter((c) => c.subPattern === 'IGNITION_1_2H').length,
             volumeDryUpCount: nextList.filter((c) => c.subPattern === 'VOLUME_DRY_UP').length,
             jenuhTampungCount: nextList.filter((c) => c.subPattern === 'JENUH_TAMPUNG_SORE').length,
           },
@@ -301,18 +303,20 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             <div className="flex flex-wrap items-center gap-2">
               <Crosshair className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                Pola 1 Terpisah · Jendela Beli 15:00 – 15:45 WIB
+                Judul Terpisah · Probabilitas Tinggi 1–2 Hari
               </span>
             </div>
             <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Radar Pra-Lonjakan Sore — Volume Kering &amp; Jenuh Tampung
+              Radar Peluang Naik 1–2 Hari (Probabilitas Tinggi)
             </h2>
             <p className="max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Mendeteksi 2 jejak nyata yang benar-benar terbaca sejam sebelum penutupan:
-              <strong className="text-slate-800 dark:text-slate-200"> (1A) Volume Kering 65%–95% di Lantai/EMA20</strong>{' '}
-              pasca-lonjakan sebelumnya (pola COIN/DGNS/KDTN), dan{' '}
-              <strong className="text-slate-800 dark:text-slate-200">(1B) Titik Jenuh Lantai + Volume Tampung Sore</strong>{' '}
-              berfundamental sehat (pola HEAL/AUTO). Otomatis memblokir papan FCA/gocap (&lt; Rp 60), saham sepi (SOSS/BESS), dan pisau jatuh (PANI/SMIL).
+              Mendeteksi 3 pemicu cepat berprobabilitas tinggi dari seluruh BEI aktif:
+              <strong className="text-slate-800 dark:text-slate-200"> (1) Baru Menyala 1–2H</strong>{' '}
+              (breakout segar +2% s/d +14,5%, lonjakan volume &ge;1,45x, tutup dekat High dari base/support),{' '}
+              <strong className="text-slate-800 dark:text-slate-200">(1A) Volume Kering &ge;70%</strong>{' '}
+              di lantai/EMA20, dan{' '}
+              <strong className="text-slate-800 dark:text-slate-200">(1B) Jenuh Lantai + Tampung Sore</strong>{' '}
+              (RSI &le;28). Otomatis menyaring saham papan FCA/gocap dan saham tidur tanpa likuiditas.
             </p>
           </div>
 
@@ -347,16 +351,16 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
 
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Siap Beli Sore (15:30)
+              Baru Menyala (1–2H)
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-              {data ? data.summary.readySoreCount : '—'}
+              {data ? data.summary.ignition12hCount : '—'}
             </div>
           </div>
 
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              1A · Volume Kering (COIN/DGNS)
+              1A · Volume Kering
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-700 dark:text-amber-400">
               {data ? data.summary.volumeDryUpCount : '—'}
@@ -365,7 +369,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
 
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              1B · Jenuh Tampung (HEAL/AUTO)
+              1B · Jenuh Tampung Sore
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-blue-700 dark:text-blue-400">
               {data ? data.summary.jenuhTampungCount : '—'}
@@ -379,6 +383,10 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'ALL' as const, label: `Semua (${data?.candidates.length ?? 0})` },
+            {
+              id: 'IGNITION_1_2H' as const,
+              label: `Baru Menyala 1–2H (${data?.summary.ignition12hCount ?? 0})`,
+            },
             {
               id: 'VOLUME_DRY_UP' as const,
               label: `1A · Volume Kering (${data?.summary.volumeDryUpCount ?? 0})`,
@@ -417,7 +425,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
               type="text"
               value={auditInput}
               onChange={(e) => setAuditInput(e.target.value)}
-              placeholder="Audit emiten (mis. COIN, DGNS, HEAL)"
+              placeholder="Audit emiten (mis. PTRO, COIN, HEAL)"
               maxLength={8}
               className="w-60 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-slate-300"
             />
@@ -427,7 +435,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             disabled={auditLoading || !auditInput.trim()}
             className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
           >
-            {auditLoading ? 'Audit...' : 'Cek Pola 1'}
+            {auditLoading ? 'Audit...' : 'Cek Emiten'}
           </button>
         </form>
       </div>
@@ -494,12 +502,16 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                             </span>
                             <span
                               className={`text-[10px] font-bold uppercase ${
-                                item.grade === 'SIAP_SORE'
+                                item.subPattern === 'IGNITION_1_2H' || item.grade === 'SIAP_SORE'
                                   ? 'text-emerald-700 dark:text-emerald-400'
                                   : 'text-amber-700 dark:text-amber-400'
                               }`}
                             >
-                              {item.grade === 'SIAP_SORE' ? 'SIAP SORE' : 'PANTAU 15:30'}
+                              {item.subPattern === 'IGNITION_1_2H'
+                                ? 'MENYALA 1–2H'
+                                : item.grade === 'SIAP_SORE'
+                                  ? 'SIAP SORE'
+                                  : 'PANTAU 15:30'}
                             </span>
                             {item.discoverySource === 'ACTIVE_BEI_SCAN' && (
                               <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-400">
@@ -508,9 +520,11 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                             )}
                           </div>
                           <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                            {item.subPattern === 'VOLUME_DRY_UP'
-                              ? `1A · Vol Kering -${item.dryUpPct}% (${item.floorDays}H lantai)`
-                              : `1B · Jenuh RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp)`}
+                            {item.subPattern === 'IGNITION_1_2H'
+                              ? `Menyala 1–2H · Vol ${item.volRatio20d}x · RSI ${item.rsi14}`
+                              : item.subPattern === 'VOLUME_DRY_UP'
+                                ? `1A · Vol Kering -${item.dryUpPct}% (${item.floorDays}H lantai)`
+                                : `1B · Jenuh RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp)`}
                           </div>
                         </div>
 
@@ -620,10 +634,20 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                 <div className="mt-4 grid grid-cols-2 gap-3 border-y border-slate-200 py-3.5 sm:grid-cols-4 dark:border-slate-800">
                   <div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Susut Vol vs Puncak
+                      {activeCandidate.subPattern === 'IGNITION_1_2H'
+                        ? 'Lonjakan Vol vs 20H'
+                        : 'Susut Vol vs Puncak'}
                     </div>
-                    <div className="font-mono text-sm font-bold tabular-nums text-amber-700 dark:text-amber-400">
-                      -{activeCandidate.dryUpPct}% ({activeCandidate.volRatio20d}x 20H)
+                    <div
+                      className={`font-mono text-sm font-bold tabular-nums ${
+                        activeCandidate.subPattern === 'IGNITION_1_2H'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {activeCandidate.subPattern === 'IGNITION_1_2H'
+                        ? `${activeCandidate.volRatio20d}x (Segar)`
+                        : `-${activeCandidate.dryUpPct}% (${activeCandidate.volRatio20d}x 20H)`}
                     </div>
                   </div>
                   <div>

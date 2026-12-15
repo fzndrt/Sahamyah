@@ -995,7 +995,7 @@ export interface StealthBaseRadarResponse {
   candidates: StealthBaseCandidate[];
 }
 
-export type PreSurgeSubPattern = 'VOLUME_DRY_UP' | 'JENUH_TAMPUNG_SORE';
+export type PreSurgeSubPattern = 'IGNITION_1_2H' | 'VOLUME_DRY_UP' | 'JENUH_TAMPUNG_SORE';
 
 export type PreSurgeGrade = 'SIAP_SORE' | 'PANTAU_1530';
 
@@ -1026,7 +1026,7 @@ export interface PreSurgeCandidate {
   score: number;
   totalChecks: number;
   checks: ConfluenceCheck[];
-  // Key Pola 1 microstructure metrics
+  // Key microstructure metrics
   peakVol12d: number;
   peakVolDate: string;
   todayVol: number;
@@ -1034,7 +1034,7 @@ export interface PreSurgeCandidate {
   avgValue20Idr: number;
   todayValueIdr: number;
   dryUpPct: number; // % contraction vs 12d peak volume (e.g., 75% - 95% for COIN/DGNS)
-  volRatio20d: number; // todayVol / avgVol20d
+  volRatio20d: number; // projected todayVol / avgVol20d
   lastHourVolSharePct: number | null; // % of today's volume occurring >= 14:45 WIB (e.g., 41% for HEAL)
   lastHourAction: string;
   rsi14: number;
@@ -1053,7 +1053,7 @@ export interface PreSurgeCandidate {
   roePct: number | null;
   dividendYieldPct: number | null;
   fundamentalNote: string;
-  // Tight execution plan (15:00 - 15:45 WIB)
+  // Tight execution plan
   entryAreaMin: number;
   entryAreaMax: number;
   cutLoss: number;
@@ -1078,6 +1078,7 @@ export interface PreSurgeRadarResponse {
     totalDetected: number;
     readySoreCount: number;
     watch1530Count: number;
+    ignition12hCount: number;
     volumeDryUpCount: number;
     jenuhTampungCount: number;
   };

@@ -450,10 +450,26 @@ async function discoverActiveBeiStocks(
     }
   };
 
-  // Query actively traded non-gocap IDX stocks (including quiet pullbacks whose 3m avg volume is strong!)
-  const [highAvgVol, moderateMidCaps] = await Promise.all([
+  // Query actively traded non-gocap IDX stocks: (1) live green ignitions +2%..+14% today, (2) quiet dry-up pullbacks
+  const [liveIgnitions, highAvgVol] = await Promise.all([
     postScreen({
-      size: 60,
+      size: 50,
+      offset: 0,
+      sortField: 'dayvolume',
+      sortType: 'DESC',
+      quoteType: 'EQUITY',
+      query: {
+        operator: 'AND',
+        operands: [
+          { operator: 'eq', operands: ['region', 'id'] },
+          { operator: 'btwn', operands: ['intradayprice', 65, 5000] },
+          { operator: 'gt', operands: ['dayvolume', 1_500_000] },
+          { operator: 'btwn', operands: ['percentchange', 1.8, 14.5] },
+        ],
+      },
+    }),
+    postScreen({
+      size: 50,
       offset: 0,
       sortField: 'avgdailyvol3m',
       sortType: 'DESC',
@@ -464,30 +480,14 @@ async function discoverActiveBeiStocks(
           { operator: 'eq', operands: ['region', 'id'] },
           { operator: 'btwn', operands: ['intradayprice', 65, 3000] },
           { operator: 'gt', operands: ['avgdailyvol3m', 3_000_000] },
-          { operator: 'btwn', operands: ['percentchange', -4.5, 4.5] },
-        ],
-      },
-    }),
-    postScreen({
-      size: 40,
-      offset: 0,
-      sortField: 'dayvolume',
-      sortType: 'DESC',
-      quoteType: 'EQUITY',
-      query: {
-        operator: 'AND',
-        operands: [
-          { operator: 'eq', operands: ['region', 'id'] },
-          { operator: 'btwn', operands: ['intradayprice', 65, 3000] },
-          { operator: 'gt', operands: ['dayvolume', 1_000_000] },
-          { operator: 'btwn', operands: ['percentchange', -4.0, 3.5] },
+          { operator: 'btwn', operands: ['percentchange', -3.5, 3.5] },
         ],
       },
     }),
   ]);
 
   const ranked = new Map<string, number>();
-  for (const q of [...highAvgVol, ...moderateMidCaps]) {
+  for (const q of [...liveIgnitions, ...highAvgVol]) {
     const rawSym = q.symbol ?? '';
     if (!rawSym.endsWith('.JK')) continue;
     const sym = normalizeIdxSymbol(rawSym.replace(/\.JK$/i, ''));
@@ -495,18 +495,20 @@ async function discoverActiveBeiStocks(
     const price = q.regularMarketPrice ?? 0;
     const vol = q.regularMarketVolume ?? 0;
     const avg3m = q.averageDailyVolume3Month ?? 0;
-    if (price < 65 || avg3m * price < 1_000_000_000) continue;
-    // Favor dry-up candidates (today volume noticeably lower than 3m avg) + solid liquidity
-    const dryRatio = avg3m > 0 ? vol / avg3m : 1;
+    const chg = q.regularMarketChangePercent ?? 0;
+    if (price < 65 || Math.max(avg3m, vol) * price < 1_000_000_000) continue;
+    const volBoost = avg3m > 0 ? vol / avg3m : 1;
+    const isLiveIgnition = chg >= 1.8 && chg <= 14.5 && vol * price >= 1_000_000_000;
     const score =
-      (dryRatio > 0.05 && dryRatio <= 0.65 ? 5 : 1) + Math.min((avg3m * price) / 5_000_000_000, 4);
+      (isLiveIgnition ? 8 + Math.min(volBoost, 4) : volBoost > 0.05 && volBoost <= 0.65 ? 5 : 1) +
+      Math.min((Math.max(avg3m, vol) * price) / 5_000_000_000, 4);
     const prev = ranked.get(sym) ?? -1;
     if (score > prev) ranked.set(sym, score);
   }
 
   return Array.from(ranked.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 42)
+    .slice(0, 44)
     .map(([sym]) => sym);
 }
 
@@ -642,51 +644,74 @@ function evaluateStage1Daily(
   // Anti falling-knife guard (rejects PANI -6.8% / -19% below EMA20, SMIL -6.9% / -16% below EMA20)
   const isFallingKnife = changePct <= -4.2 || distToEma20Pct <= -14.0;
 
-  // --- SUB-POLA 1A: VOLUME DRY-UP 65%-95% DI LANTAI / EMA20 (POLA COIN / DGNS / KDTN) ---
+  // --- SUB-POLA 0 (HIGHEST PRIORITY): IGNITION 1-2 HARI (MESIN BARU MENYALA HIJAU + VOLUME MELEDAK DARI LANTAI/PULLBACK) ---
+  // Catches real live turns like PTRO / COIN / DGNS / HEAL AS SOON AS money pours in, eliminating 196 sleeping clones!
+  const prevDistSup =
+    support20 > 0 ? ((prev.close - support20) / support20) * 100 : 100;
+  const volVsPrev = prev.volume > 0 ? effectiveTodayVol / prev.volume : 0;
+  const isIgnition12h =
+    changePct >= 2.0 &&
+    changePct <= 14.5 &&
+    clvPct >= 55 &&
+    volRatio20d >= 1.15 &&
+    volVsPrev >= 1.45 &&
+    effectiveTodayValIdr >= 1_500_000_000 &&
+    rsi14 >= 35 &&
+    rsi14 <= 72 &&
+    (prevDistSup <= 14 || prev.close <= ema20 * 1.04 || prevDryUpPct >= 40);
+
+  // --- SUB-POLA 1A: VOLUME DRY-UP KETAT 70%-95% DI LANTAI / EMA20 (POLA COIN / DGNS / KDTN) ---
+  // Tightened so sleepy blue chips without a real prior bandar spike no longer flood the list
   const hadPriorSpike =
-    peakVol12d >= avgVol20d * 1.45 ||
-    (peakVol12d >= effectiveTodayVol * 3.2 && avgValue20Idr >= 1_500_000_000);
-  // Require genuine contraction (and when intraday morning is still early, also require yesterday's completed bar already drying up!)
+    peakVol12d >= avgVol20d * 1.75 &&
+    peakVol12d >= effectiveTodayVol * 3.5 &&
+    avgValue20Idr >= 1_500_000_000;
   const sharpDryUp =
-    dryUpPct >= 65 &&
+    dryUpPct >= 70 &&
     volRatio20d > 0.05 &&
-    volRatio20d <= 0.68 &&
-    (!isIntradayPartial || prevDryUpPct >= 45);
-  const brakingDrop = changePct >= -3.8 && changePct <= 3.5;
+    volRatio20d <= 0.62 &&
+    (!isIntradayPartial || prevDryUpPct >= 50);
+  const brakingDrop = changePct >= -3.2 && changePct <= 3.0 && clvPct >= 35;
   const nearEma20OrFloor =
-    (distToEma20Pct >= -4.5 && distToEma20Pct <= 5.5) ||
-    (floorRange3dPct <= 3.5 && floorDays >= 2) ||
-    distToSupportPct <= 6.5;
+    (distToEma20Pct >= -3.5 && distToEma20Pct <= 4.0) ||
+    (floorRange3dPct <= 3.0 && floorDays >= 2) ||
+    distToSupportPct <= 4.5;
 
   const isDryUpMatch =
-    !isFallingKnife && hadPriorSpike && sharpDryUp && brakingDrop && nearEma20OrFloor && rsi14 <= 66;
+    !isFallingKnife && hadPriorSpike && sharpDryUp && brakingDrop && nearEma20OrFloor && rsi14 <= 64;
 
-  // --- SUB-POLA 1B: TITIK JENUH LANTAI + VOLUME TAMPUNG SORE (POLA HEAL / AUTO) ---
+  // --- SUB-POLA 1B: TITIK JENUH LANTAI + VOLUME TAMPUNG SORE (POLA HEAL / AUTO / DMAS) ---
   const isDeepOversoldFloor =
     !isFallingKnife &&
-    rsi14 <= 30 &&
-    distToSupportPct <= 2.8 &&
+    rsi14 <= 28 &&
+    distToSupportPct <= 2.5 &&
     changePct >= -2.5 &&
     changePct <= 3.0 &&
     distToEma20Pct >= -13.0;
 
-  if (!isDryUpMatch && !isDeepOversoldFloor && !forceInclude) return null;
+  if (!isIgnition12h && !isDryUpMatch && !isDeepOversoldFloor && !forceInclude) return null;
 
-  // Choose primary sub-pattern
-  const subPattern: PreSurgeSubPattern =
-    isDeepOversoldFloor && (rsi14 <= 25 || !isDryUpMatch)
+  // Choose primary sub-pattern (Live Ignition 1-2H takes top priority!)
+  const subPattern: PreSurgeSubPattern = isIgnition12h
+    ? 'IGNITION_1_2H'
+    : isDeepOversoldFloor && (rsi14 <= 25 || !isDryUpMatch)
       ? 'JENUH_TAMPUNG_SORE'
       : 'VOLUME_DRY_UP';
 
   const prelimScore =
-    subPattern === 'VOLUME_DRY_UP'
-      ? (dryUpPct >= 75 ? 3 : 2) +
-        (floorDays >= 2 || Math.abs(distToEma20Pct) <= 2.5 ? 2 : 1) +
-        (obvHolding ? 1 : 0) +
-        (clvPct >= 40 ? 1 : 0)
-      : (rsi14 <= 24 ? 3 : 2) +
-        (distToSupportPct <= 1.5 ? 2 : 1) +
-        (volRatio20d >= 1.15 || floorDays >= 2 ? 2 : 0);
+    subPattern === 'IGNITION_1_2H'
+      ? 6 +
+        (volRatio20d >= 1.8 ? 2 : 1) +
+        (clvPct >= 70 ? 2 : 1) +
+        (obvHolding ? 1 : 0)
+      : subPattern === 'VOLUME_DRY_UP'
+        ? (dryUpPct >= 80 ? 3 : 2) +
+          (floorDays >= 2 || Math.abs(distToEma20Pct) <= 2.0 ? 2 : 1) +
+          (obvHolding ? 1 : 0) +
+          (clvPct >= 45 ? 1 : 0)
+        : (rsi14 <= 23 ? 4 : 3) +
+          (distToSupportPct <= 1.5 ? 2 : 1) +
+          (volRatio20d >= 1.15 || floorDays >= 2 ? 2 : 0);
 
   return {
     symbol,
@@ -731,16 +756,46 @@ function finalizePreSurgeCandidate(
     (fund.roePct !== null && fund.roePct < 0) || (fund.peRatio !== null && fund.peRatio < 0);
 
   let checks: ConfluenceCheck[];
-  if (s1.subPattern === 'VOLUME_DRY_UP') {
+  if (s1.subPattern === 'IGNITION_1_2H') {
     checks = [
       {
-        label: '1. Volume Menyusut Tajam (Dry-Up >= 65% dari Puncak 12 Hari)',
-        passed: s1.dryUpPct >= 65 && s1.volRatio20d <= 0.72,
-        detail: `Volume hari ini susut -${s1.dryUpPct}% dari puncak ${s1.peakVolDate} (${s1.volRatio20d.toFixed(2)}x rata-rata 20H) — penjual mulai kehabisan barang.`,
+        label: '1. Mesin Baru Menyala Hijau (+2% s/d +14,5%, Belum Pucuk ARA)',
+        passed: s1.changePct >= 2.0 && s1.changePct <= 14.5,
+        detail: `Menguat ${s1.changePct >= 0 ? '+' : ''}${s1.changePct.toFixed(1)}% hari ini dengan ruang kenaikan lanjutan 1–2 hari masih terbuka.`,
+      },
+      {
+        label: '2. Ledakan Volume Nyata (>= 1,15x Rata-Rata 20H & Lampaui Kemarin)',
+        passed: s1.volRatio20d >= 1.15,
+        detail: `Proyeksi volume ${s1.volRatio20d.toFixed(2)}x rata-rata 20 hari (likuiditas aktif Rp ${(s1.avgValue20Idr / 1e9).toFixed(1)} M/hari).`,
+      },
+      {
+        label: '3. Dominasi Pembeli Kuat (CLV >= 55%, Tidak Diguyur di Atas)',
+        passed: s1.clvPct >= 55 && !intra.dumpedAtClose,
+        detail: `Harga bertahan di ${s1.clvPct}% rentang harian · ${intra.lastHourAction}.`,
+      },
+      {
+        label: '4. Muncul dari Area Lantai / Pullback (RSI <= 72, Belum Overbought)',
+        passed: s1.rsi14 <= 72 && s1.obvHolding,
+        detail: `RSI14 ${s1.rsi14} · Jarak EMA20 ${s1.distToEma20Pct >= 0 ? '+' : ''}${s1.distToEma20Pct.toFixed(1)}% · OBV ${s1.obvHolding ? 'mendukung akumulasi' : 'netral'}.`,
+      },
+      {
+        label: '5. Pengaman Fundamental & Anti-FCA (>= Rp 65)',
+        passed: isProfitable && s1.last.close >= 65,
+        detail: isProfitable
+          ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}%${fund.dividendYieldPct ? ` · Div ${fund.dividendYieldPct.toFixed(1)}%` : ''}.`
+          : 'Momentum teknikal jangka pendek (1–2 hari) — wajib disiplin Cut Loss ketat di bawah low hari ini.',
+      },
+    ];
+  } else if (s1.subPattern === 'VOLUME_DRY_UP') {
+    checks = [
+      {
+        label: '1. Volume Menyusut Tajam (Dry-Up >= 70% dari Puncak 12 Hari)',
+        passed: s1.dryUpPct >= 70 && s1.volRatio20d <= 0.62,
+        detail: `Volume susut -${s1.dryUpPct}% dari puncak ${s1.peakVolDate} (${s1.volRatio20d.toFixed(2)}x rata-rata 20H) — penjual mulai kehabisan barang.`,
       },
       {
         label: '2. Harga Mengerem & Menjaga Lantai / EMA20 (Anti Pisau Jatuh)',
-        passed: s1.changePct >= -3.8 && (Math.abs(s1.distToEma20Pct) <= 4.5 || s1.floorDays >= 2 || s1.distToSupportPct <= 6.5),
+        passed: s1.changePct >= -3.2 && (Math.abs(s1.distToEma20Pct) <= 4.0 || s1.floorDays >= 2 || s1.distToSupportPct <= 4.5),
         detail: `Perubahan ${s1.changePct >= 0 ? '+' : ''}${s1.changePct.toFixed(1)}% · Jarak EMA20 ${s1.distToEma20Pct >= 0 ? '+' : ''}${s1.distToEma20Pct.toFixed(1)}% · Lantai bertahan ${s1.floorDays} hari (rentang 3H ${s1.floorRange3dPct}%).`,
       },
       {
@@ -750,7 +805,7 @@ function finalizePreSurgeCandidate(
       },
       {
         label: '4. Arus Akumulasi Sebelumnya Masih Bertahan (OBV / Likuiditas Aktif)',
-        passed: s1.obvHolding && s1.avgValue20Idr >= 1_000_000_000,
+        passed: s1.obvHolding && s1.avgValue20Idr >= 1_500_000_000,
         detail: `OBV 12H ${s1.obvHolding ? 'masih bertahan (indikasi pengumpul belum keluar)' : 'mulai melandai'} · Rata-rata transaksi Rp ${(s1.avgValue20Idr / 1e9).toFixed(1)} M/hari.`,
       },
       {
@@ -770,8 +825,8 @@ function finalizePreSurgeCandidate(
       s1.floorDays >= 2;
     checks = [
       {
-        label: '1. Titik Jenuh Jual Ekstrem (RSI <= 30) di Lantai Support',
-        passed: s1.rsi14 <= 30 && s1.distToSupportPct <= 2.8,
+        label: '1. Titik Jenuh Jual Ekstrem (RSI <= 28) di Lantai Support',
+        passed: s1.rsi14 <= 28 && s1.distToSupportPct <= 2.5,
         detail: `RSI14 ${s1.rsi14} (jenuh jual) · Hanya +${s1.distToSupportPct.toFixed(1)}% di atas support 20H (Rp ${s1.support20.toLocaleString('id-ID')}).`,
       },
       {
@@ -801,16 +856,24 @@ function finalizePreSurgeCandidate(
 
   const score = checks.filter((c) => c.passed).length;
   const grade: PreSurgeGrade =
-    score >= 4 && !intra.dumpedAtClose && (s1.subPattern === 'VOLUME_DRY_UP' || isProfitable)
+    score >= 4 && !intra.dumpedAtClose && (s1.subPattern !== 'JENUH_TAMPUNG_SORE' || isProfitable)
       ? 'SIAP_SORE'
       : 'PANTAU_1530';
   const gradeLabel =
-    grade === 'SIAP_SORE' ? 'SIAP BELI SORE (15:30)' : 'PANTAU CEK BROKER 15:30';
+    s1.subPattern === 'IGNITION_1_2H'
+      ? grade === 'SIAP_SORE'
+        ? 'PELUANG TINGGI 1–2 HARI'
+        : 'PANTAU MOMENTUM'
+      : grade === 'SIAP_SORE'
+        ? 'SIAP BELI SORE (15:30)'
+        : 'PANTAU CEK BROKER 15:30';
 
   const subPatternLabel =
-    s1.subPattern === 'VOLUME_DRY_UP'
-      ? '1A · Volume Kering di Lantai (Pola COIN/DGNS)'
-      : '1B · Jenuh Tampung Sore (Pola HEAL/AUTO)';
+    s1.subPattern === 'IGNITION_1_2H'
+      ? 'Peluang 1–2 Hari · Mesin Baru Menyala (Pola PTRO/COIN)'
+      : s1.subPattern === 'VOLUME_DRY_UP'
+        ? '1A · Volume Kering di Lantai (Pola COIN/DGNS)'
+        : '1B · Jenuh Tampung Sore (Pola HEAL/AUTO)';
 
   const floorRef = Math.min(s1.last.low, s1.support20 > 0 ? Math.max(s1.support20, s1.last.close * 0.96) : s1.last.low);
   const entryAreaMin = roundToBeiTick(Math.min(s1.last.close, floorRef * 1.005), 'floor');
@@ -829,14 +892,18 @@ function finalizePreSurgeCandidate(
       : 'Fundamental terbatas — disiplin SL lantai';
 
   const headline =
-    s1.subPattern === 'VOLUME_DRY_UP'
-      ? `Volume menyusut -${s1.dryUpPct}% dari puncak ${s1.peakVolDate}, harga menahan lantai ${s1.floorDays} hari dekat ${Math.abs(s1.distToEma20Pct) <= 3.5 ? `EMA20 (Rp ${s1.ema20.toLocaleString('id-ID')})` : `support Rp ${s1.support20.toLocaleString('id-ID')}`}.`
-      : `RSI jenuh jual (${s1.rsi14}) tepat +${s1.distToSupportPct.toFixed(1)}% di atas support Rp ${s1.support20.toLocaleString('id-ID')} · ${intra.lastHourAction}.`;
+    s1.subPattern === 'IGNITION_1_2H'
+      ? `Baru menyala ${s1.changePct >= 0 ? '+' : ''}${s1.changePct.toFixed(1)}% dengan lonjakan volume ${s1.volRatio20d.toFixed(2)}x (CLV ${s1.clvPct}%) dari area dasar — peluang lanjut 1–2 hari.`
+      : s1.subPattern === 'VOLUME_DRY_UP'
+        ? `Volume menyusut -${s1.dryUpPct}% dari puncak ${s1.peakVolDate}, harga menahan lantai ${s1.floorDays} hari dekat ${Math.abs(s1.distToEma20Pct) <= 3.5 ? `EMA20 (Rp ${s1.ema20.toLocaleString('id-ID')})` : `support Rp ${s1.support20.toLocaleString('id-ID')}`}.`
+        : `RSI jenuh jual (${s1.rsi14}) tepat +${s1.distToSupportPct.toFixed(1)}% di atas support Rp ${s1.support20.toLocaleString('id-ID')} · ${intra.lastHourAction}.`;
 
   const brokerChecklist =
-    s1.subPattern === 'VOLUME_DRY_UP'
-      ? `Cek Broker Summary sejak ${s1.peakVolDate}: pastikan top buyer saat lonjakan lalu BELUM distribusi dan mulai ada tampungan tipis di lantai Rp ${entryAreaMin.toLocaleString('id-ID')}–${entryAreaMax.toLocaleString('id-ID')}.`
-      : `Cek Orderbook & Broker Summary jam 15:30: pastikan Bid di Rp ${s1.support20.toLocaleString('id-ID')}–${s1.last.close.toLocaleString('id-ID')} tebal menahan guyuran dan broker institusi/asing mulai net buy.`;
+    s1.subPattern === 'IGNITION_1_2H'
+      ? `Cek Running Trade & Broker Summary: pastikan Top 3 Buyer sedang net buy bersih (bukan broker ritel saja) dan harga bertahan di atas VWAP tanpa guyuran.`
+      : s1.subPattern === 'VOLUME_DRY_UP'
+        ? `Cek Broker Summary sejak ${s1.peakVolDate}: pastikan top buyer saat lonjakan lalu BELUM distribusi dan mulai ada tampungan tipis di lantai Rp ${entryAreaMin.toLocaleString('id-ID')}–${entryAreaMax.toLocaleString('id-ID')}.`
+        : `Cek Orderbook & Broker Summary jam 15:30: pastikan Bid di Rp ${s1.support20.toLocaleString('id-ID')}–${s1.last.close.toLocaleString('id-ID')} tebal menahan guyuran dan broker institusi/asing mulai net buy.`;
 
   const recentBars: PreSurgeDailyBar[] = s1.bars.slice(-12).map((b, idx, arr) => {
     const offset = s1.bars.length - arr.length + idx;
@@ -936,13 +1003,19 @@ export async function scanPreSurgeAfternoonRadar(
       }
     }
 
-    // Prioritize strongest daily Pola 1 candidates (capped to top 20 for fast 15m intraday + fundamental enrichment)
+    // Prioritize live IGNITION_1_2H first, then JENUH_TAMPUNG_SORE, then strictest VOLUME_DRY_UP
+    const patRank: Record<PreSurgeSubPattern, number> = {
+      IGNITION_1_2H: 3,
+      JENUH_TAMPUNG_SORE: 2,
+      VOLUME_DRY_UP: 1,
+    };
     stage1List.sort((a, b) => {
+      const pDiff = patRank[b.subPattern] - patRank[a.subPattern];
+      if (pDiff !== 0) return pDiff;
       if (b.prelimScore !== a.prelimScore) return b.prelimScore - a.prelimScore;
-      if (a.subPattern !== b.subPattern) return a.subPattern === 'JENUH_TAMPUNG_SORE' ? -1 : 1;
-      return b.dryUpPct - a.dryUpPct;
+      return b.volRatio20d - a.volRatio20d;
     });
-    const topStage1 = stage1List.slice(0, 20);
+    const topStage1 = stage1List.slice(0, 18);
 
     // Stage 2: Enrich top candidates with live 15m last-hour volume share & fundamentals
     const candidates: PreSurgeCandidate[] = [];
@@ -963,13 +1036,13 @@ export async function scanPreSurgeAfternoonRadar(
       candidates.push(...enriched);
     }
 
-    // Sort: SIAP_SORE first, then highest score, then strongest last-hour volume / dry-up
+    // Sort: SIAP_SORE first, then IGNITION_1_2H > JENUH_TAMPUNG_SORE > VOLUME_DRY_UP, then highest score
     candidates.sort((a, b) => {
       if (a.grade !== b.grade) return a.grade === 'SIAP_SORE' ? -1 : 1;
+      const pDiff = patRank[b.subPattern] - patRank[a.subPattern];
+      if (pDiff !== 0) return pDiff;
       if (b.score !== a.score) return b.score - a.score;
-      const aBoost = a.subPattern === 'JENUH_TAMPUNG_SORE' ? (a.lastHourVolSharePct ?? 0) : a.dryUpPct;
-      const bBoost = b.subPattern === 'JENUH_TAMPUNG_SORE' ? (b.lastHourVolSharePct ?? 0) : b.dryUpPct;
-      return bBoost - aBoost;
+      return b.volRatio20d - a.volRatio20d;
     });
 
     const response: PreSurgeRadarResponse = {
@@ -977,13 +1050,14 @@ export async function scanPreSurgeAfternoonRadar(
       cached: false,
       stale: false,
       provider:
-        'Yahoo Finance 3M Daily + Intraday 15m (Porsi Vol Jam Terakhir 14:45–16:00) + Scanner Aktif BEI',
+        'Yahoo Finance 3M Daily + Intraday 15m (Ignition 1–2H, Volume Kering & Jenuh Tampung) + Scanner Aktif BEI',
       totalScanned: allSymbols.length,
       dynamicScannedCount: dynamicSymbols.length,
       summary: {
         totalDetected: candidates.length,
         readySoreCount: candidates.filter((c) => c.grade === 'SIAP_SORE').length,
         watch1530Count: candidates.filter((c) => c.grade === 'PANTAU_1530').length,
+        ignition12hCount: candidates.filter((c) => c.subPattern === 'IGNITION_1_2H').length,
         volumeDryUpCount: candidates.filter((c) => c.subPattern === 'VOLUME_DRY_UP').length,
         jenuhTampungCount: candidates.filter((c) => c.subPattern === 'JENUH_TAMPUNG_SORE').length,
       },
@@ -1008,6 +1082,7 @@ export async function scanPreSurgeAfternoonRadar(
         totalDetected: 0,
         readySoreCount: 0,
         watch1530Count: 0,
+        ignition12hCount: 0,
         volumeDryUpCount: 0,
         jenuhTampungCount: 0,
       },

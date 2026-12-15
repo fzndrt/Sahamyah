@@ -619,7 +619,7 @@ function formatRupiah(value: number): string {
 
 export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>): string {
   const lines: string[] = [];
-  lines.push(`PILAR IDX — Laporan Lengkap Multi-Radar BEI`);
+  lines.push(`PILAR IDX — Ringkasan Sinyal Pilihan BEI`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
@@ -627,430 +627,403 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   if (report.ihsg) {
     const sign = report.ihsg.changePct >= 0 ? '+' : '';
     lines.push(
-      `IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%) · Tren ${report.ihsg.regime}`
-    );
-  }
-  if (report.macroRadar) {
-    lines.push(
-      `Radar Penggerak Asing/Makro: ${report.macroRadar.foreignFlowEnvironment}${
-        report.macroRadar.favoredSectors.length > 0
-          ? ` | Sektor Didukung: ${report.macroRadar.favoredSectors.join(', ')}`
-          : ''
+      `IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%) · ${report.ihsg.regime}${
+        report.macroRadar ? ` | Asing/Makro: ${report.macroRadar.foreignFlowEnvironment}` : ''
       }`
     );
   }
 
-  // [1] RADAR NAIK BERJENJANG 5-MENIT (POLA TANGGA VWAP) & DAY TRADER ANTI-FOMO
-  const staircases = (report.dayTradeCandidates ?? []).filter(
-    (item) => item.isStaircase || item.setupType === 'STAIRCASE_VWAP'
-  );
-  const regularDayTrades = (report.dayTradeCandidates ?? []).filter(
-    (item) => !item.isStaircase && item.setupType !== 'STAIRCASE_VWAP'
-  );
+  // =========================================================================
+  // [1] PELUANG NAIK 1–2 HARI (PROBABILITAS TINGGI — JUDUL TERSENDIRI & KETAT)
+  // =========================================================================
+  interface ShortTermPick {
+    symbol: string;
+    price: number;
+    changePct: number;
+    priority: number;
+    tag: string;
+    detail: string;
+    tp1: number;
+    cutLoss: number;
+  }
+  const shortTermMap = new Map<string, ShortTermPick>();
+  const upsertShortTerm = (pick: ShortTermPick) => {
+    const prev = shortTermMap.get(pick.symbol);
+    if (!prev || pick.priority > prev.priority) {
+      shortTermMap.set(pick.symbol, pick);
+    }
+  };
 
-  if (staircases.length > 0) {
-    lines.push('');
-    lines.push(`[1] RADAR NAIK BERJENJANG 5-MENIT (POLA TANGGA VWAP — SEBELUM ATH):`);
-    staircases.slice(0, 5).forEach((item) => {
-      const lotCost = formatRupiah(item.lastPrice * 100);
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotCost}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [TANGGA ${item.staircaseSteps ?? 3} TINGKAT · RUANG ARA +${(item.roomToAraPct ?? 0).toFixed(0)}%] · RVOL ${item.rvolIntraday.toFixed(1)}x | VWAP ${formatRupiah(item.vwap)} (${item.distToVwapPct >= 0 ? '+' : ''}${item.distToVwapPct.toFixed(1)}%) | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
-      );
+  // 1a. Live 5m Staircase / High-RVOL Breakout (hanya yang benar-benar menyala RVOL >= 1.8x)
+  for (const item of report.dayTradeCandidates ?? []) {
+    if (item.rvolIntraday < 1.8) continue;
+    const isStair = item.isStaircase || item.setupType === 'STAIRCASE_VWAP';
+    upsertShortTerm({
+      symbol: item.symbol,
+      price: item.lastPrice,
+      changePct: item.changePct,
+      priority: isStair ? 96 : 88,
+      tag: isStair ? `TANGGA 5M (${item.staircaseSteps ?? 3}x)` : 'BREAKOUT 5M LIVE',
+      detail: `RVOL ${item.rvolIntraday.toFixed(1)}x · VWAP ${formatRupiah(item.vwap)} (${item.distToVwapPct >= 0 ? '+' : ''}${item.distToVwapPct.toFixed(1)}%)`,
+      tp1: item.tp1,
+      cutLoss: item.cutLoss,
     });
-    lines.push('  Eksekusi: Naik pelan berjenjang di atas VWAP. Pasang CL ketat tepat di bawah tangga/VWAP, TP bertahap saat lonjakan cepat.');
   }
 
-  if (regularDayTrades.length > 0) {
-    lines.push('');
-    lines.push(`[1B] RADAR DAY TRADER 5-MENIT (BREAKOUT AWAL / PULLBACK VWAP — ${regularDayTrades.length}):`);
-    regularDayTrades.slice(0, 4).forEach((item) => {
-      const lotCost = formatRupiah(item.lastPrice * 100);
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotCost}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.setupType === 'PULLBACK_VWAP' ? 'PULLBACK VWAP' : 'BREAKOUT AWAL'}] · RVOL ${item.rvolIntraday.toFixed(1)}x | VWAP ${formatRupiah(item.vwap)} (${item.distToVwapPct >= 0 ? '+' : ''}${item.distToVwapPct.toFixed(1)}%) | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
-      );
-    });
-    lines.push('  Aturan Day Trade: Jangan kejar >+2,8% dari VWAP, jual 50% di TP1, dan WAJIB tutup sebelum 15:30 WIB jika macet.');
+  // 1b. Live Ignition 1-2 Hari & Jenuh Tampung Sore Berfundamental (hanya grade SIAP_SORE ketat)
+  let jenuhAdded = 0;
+  let dryUpAdded = 0;
+  for (const item of report.preSurgeRadar ?? []) {
+    if (item.grade !== 'SIAP_SORE') continue;
+    if (item.subPattern === 'IGNITION_1_2H') {
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 94 + item.score,
+        tag: 'MESIN MENYALA 1–2H',
+        detail: `Vol ${item.volRatio20d.toFixed(1)}x · RSI ${item.rsi14}${item.peRatio ? ` · PER ${item.peRatio.toFixed(1)}x` : ''}`,
+        tp1: item.tp1,
+        cutLoss: item.cutLoss,
+      });
+    } else if (item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score >= 4 && jenuhAdded < 2) {
+      jenuhAdded++;
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 82 + item.score,
+        tag: `JENUH LANTAI RSI ${item.rsi14}`,
+        detail: `+${item.distToSupportPct.toFixed(1)}% Supp${item.lastHourVolSharePct !== null ? ` · Vol Sore ${item.lastHourVolSharePct}%` : ''}${item.roePct ? ` · ROE ${item.roePct.toFixed(0)}%` : ''}`,
+        tp1: item.tp1,
+        cutLoss: item.cutLoss,
+      });
+    } else if (item.subPattern === 'VOLUME_DRY_UP' && item.score === 5 && dryUpAdded < 2) {
+      dryUpAdded++;
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 76,
+        tag: `VOL KERING -${item.dryUpPct}%`,
+        detail: `Lantai ${item.floorDays}H (+${item.distToSupportPct.toFixed(1)}% Supp)`,
+        tp1: item.tp1,
+        cutLoss: item.cutLoss,
+      });
+    }
   }
 
-  // [2] RADAR BSJP TRIO (MOMENTUM · REBOUND MERAH · AKUMULASI DIAM-DIAM)
-  if (report.bsjpCandidates.length > 0) {
-    lines.push('');
-    lines.push(`[2] RADAR BSJP TRIO (AKUMULASI DIAM · MOMENTUM · REBOUND MERAH — 15:40-15:50 WIB):`);
-    report.bsjpCandidates.slice(0, 7).forEach((item) => {
-      const modeText =
-        item.mode === 'AKUMULASI_DIAM'
-          ? 'AKUMULASI DIAM'
-          : item.mode === 'REBOUND_PULLBACK'
-            ? 'REBOUND MERAH'
-            : 'MOMENTUM';
-      const bandarText =
-        item.bandarSignal === 'AKUMULASI_KUAT'
-          ? 'Akumulasi Kuat'
-          : item.bandarSignal === 'NETRAL_TEKNIKAL'
-            ? 'Netral'
-            : 'Rawan Guyuran';
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${modeText} | ${item.grade} | ${bandarText}] · WR 6B ${item.winRateNextDayPct.toFixed(0)}% (${item.sampleCount}x) · Fade Sore ${item.morningFadeRatePct.toFixed(0)}% | TP1 ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
-      );
+  // 1c. BSJP PRIORITAS (ketat: WR >= 65% dan Morning Fade <= 35% saja)
+  for (const item of report.bsjpCandidates) {
+    if (item.grade !== 'PRIORITAS' || item.winRateNextDayPct < 65 || item.morningFadeRatePct > 35) {
+      continue;
+    }
+    const modeTag =
+      item.mode === 'AKUMULASI_DIAM'
+        ? 'BSJP AKUMULASI DIAM'
+        : item.mode === 'REBOUND_PULLBACK'
+          ? 'BSJP REBOUND'
+          : 'BSJP MOMENTUM';
+    upsertShortTerm({
+      symbol: item.symbol,
+      price: item.lastClose,
+      changePct: item.changePct,
+      priority: 90,
+      tag: modeTag,
+      detail: `WR 6B ${item.winRateNextDayPct.toFixed(0)}% · Fade ${item.morningFadeRatePct.toFixed(0)}%`,
+      tp1: item.morningTp1,
+      cutLoss: item.morningCutLoss,
     });
-    lines.push('  Catatan: Akumulasi Diam = harga tenang tapi volume meledak >=1,8x (pola GPRA/FUTR). Wajib cek Broker Summary (YP/AK/BK/MG) jam 15:45 WIB.');
   }
 
-  // [2B] RADAR PRA-LONJAKAN SORE — POLA 1 (TERPISAH: VOLUME KERING COIN/DGNS & JENUH TAMPUNG HEAL/AUTO)
-  const preSurgeList = report.preSurgeRadar ?? [];
-  if (preSurgeList.length > 0) {
+  // 1d. Setup Swing Disiplin terketat (hanya R:R >= 2 & CMF > 0.05 & risiko rendah)
+  let swingAdded = 0;
+  for (const item of report.buySetups) {
+    if (swingAdded >= 2) break;
+    if (item.manipulationRisk !== 'RENDAH' || item.riskRewardRatio < 2 || item.cmf20 < 0.05) {
+      continue;
+    }
+    swingAdded++;
+    upsertShortTerm({
+      symbol: item.symbol,
+      price: item.lastClose,
+      changePct: item.changePct,
+      priority: 78,
+      tag: 'SWING DISIPLIN',
+      detail: `CMF +${item.cmf20.toFixed(2)} · R:R 1:${item.riskRewardRatio}`,
+      tp1: item.tp1,
+      cutLoss: item.cutLoss,
+    });
+  }
+
+  const shortTermPicks = Array.from(shortTermMap.values())
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, 6);
+
+  lines.push('');
+  lines.push(`[1] PELUANG NAIK 1–2 HARI (PROBABILITAS TINGGI — ${shortTermPicks.length}):`);
+  if (shortTermPicks.length > 0) {
+    shortTermPicks.forEach((p) => {
+      const lotCost = formatRupiah(p.price * 100);
+      const budgetTag = p.price <= 3000 ? ' | <2Jt' : '';
+      lines.push(
+        `- ${p.symbol} (${formatRupiah(p.price)} · ${lotCost}/lot, ${p.changePct >= 0 ? '+' : ''}${p.changePct.toFixed(1)}%) [${p.tag}${budgetTag}] · ${p.detail} | TP1 ${formatRupiah(p.tp1)} | CL ${formatRupiah(p.cutLoss)}`
+      );
+    });
+    lines.push('  Eksekusi: Cek Broker Summary & bid/offer dulu, ambil untung bertahap di TP1, disiplin CL ketat.');
+  } else {
+    lines.push('- Belum ada kandidat probabilitas tinggi 1–2 hari saat ini (lebih aman tahan cash).');
+  }
+
+  // =========================================================================
+  // [2] JANGKA PANJANG — FUNDAMENTAL & BACKDOOR (DISATUKAN & DEDUPLIKASI)
+  // =========================================================================
+  interface LongTermPick {
+    symbol: string;
+    price: number;
+    category: 'FUNDAMENTAL' | 'BACKDOOR';
+    priority: number;
+    badges: string[];
+    metrics: string;
+    trailStop: number | null;
+  }
+  const longTermMap = new Map<string, LongTermPick>();
+  const mergeLongTerm = (pick: LongTermPick) => {
+    const existing = longTermMap.get(pick.symbol);
+    if (!existing) {
+      longTermMap.set(pick.symbol, pick);
+      return;
+    }
+    const mergedBadges = Array.from(new Set([...existing.badges, ...pick.badges]));
+    longTermMap.set(pick.symbol, {
+      ...existing,
+      priority: Math.max(existing.priority, pick.priority) + 8, // Boost multi-radar confirmation
+      badges: mergedBadges,
+      metrics: existing.metrics.length >= pick.metrics.length ? existing.metrics : pick.metrics,
+      trailStop: existing.trailStop ?? pick.trailStop,
+    });
+  };
+
+  // 2a. Value Buffett (hanya BELI_DISKON skor >= 6/7 agar tidak membanjiri alert)
+  for (const item of report.buffettCandidates ?? []) {
+    if (item.score < 6) continue;
+    mergeLongTerm({
+      symbol: item.symbol,
+      price: item.lastClose,
+      category: 'FUNDAMENTAL',
+      priority: 85 + item.score * 2 + Math.min((item.marginOfSafetyPct ?? 0) / 10, 5),
+      badges: [`Value ${item.score}/${item.totalPillars}`],
+      metrics: `PER ${item.peRatio?.toFixed(1) ?? '-'}x · ROE ${item.roePct?.toFixed(0) ?? '-'}% · Div ${item.dividendYieldPct?.toFixed(1) ?? '0'}% · MoS ${item.marginOfSafetyPct?.toFixed(0) ?? '-'}%`,
+      trailStop: null,
+    });
+  }
+
+  // 2b. Multi-Bagger Fundamental (hanya SUPER_RUNNER_FUNDAMENTAL, bukan spekulatif lemah)
+  for (const item of report.multiBaggerCandidates) {
+    if (item.fundamentalProfile !== 'SUPER_RUNNER_FUNDAMENTAL') continue;
+    mergeLongTerm({
+      symbol: item.symbol,
+      price: item.lastClose,
+      category: 'FUNDAMENTAL',
+      priority: item.stage === 'SIAP_BREAKOUT' ? 92 : 84,
+      badges: [item.stage === 'SIAP_BREAKOUT' ? 'Multi-Bagger Breakout' : 'Multi-Bagger Base'],
+      metrics: `PER ${item.peRatio?.toFixed(1) ?? '-'}x · ROE ${item.roePct?.toFixed(0) ?? '-'}% · Vol N/T ${item.upDownVolumeRatio15d}x`,
+      trailStop: item.ema20,
+    });
+  }
+
+  // 2c. Stealth Base Mingguan (hanya arah sudah teruji >= 2 minggu: ARAH_JELAS atau TERKONFIRMASI_BERTAHAN)
+  for (const item of report.stealthBaseRadar ?? []) {
+    if (
+      item.convictionStage !== 'SIAP_EKSEKUSI_ARAH_JELAS' &&
+      item.convictionStage !== 'TERKONFIRMASI_BERTAHAN'
+    ) {
+      continue;
+    }
+    if (item.bucket === 'COMPOUNDER_FUNDAMENTAL') {
+      mergeLongTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        category: 'FUNDAMENTAL',
+        priority: item.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS' ? 95 : 86,
+        badges: [`Compounder ${item.weeksInZone}M`],
+        metrics: `ROE ${item.roePct?.toFixed(0) ?? '-'}% · Vol 4M ${item.volSurge4wVs20w}x · U/D ${item.upDownVolRatio8w}x`,
+        trailStop: item.trailingStopWeeklyEma20,
+      });
+    } else if (item.bucket === 'BACKDOOR_CANGKANG') {
+      const shellTag = item.discoverySource === 'AUTO_SHELL_BEI' ? 'Pra-Berita' : 'Cangkang';
+      mergeLongTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        category: 'BACKDOOR',
+        priority: item.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS' ? 93 : 84,
+        badges: [`${shellTag} ${item.weeksInZone}M`],
+        metrics: `MCap ${item.marketCapTrillionIdr !== null ? `Rp ${item.marketCapTrillionIdr}T` : 'Kecil'} · Vol 4M ${item.volSurge4wVs20w}x · U/D ${item.upDownVolRatio8w}x`,
+        trailStop: item.trailingStopWeeklyEma20,
+      });
+    }
+  }
+
+  // 2d. Akuisisi / Backdoor Korporasi (hanya FASE_AWAL_AKUMULASI atau FASE_KONFIRMASI_TREN)
+  for (const item of report.acquisitionRadar ?? []) {
+    if (item.phase !== 'FASE_AWAL_AKUMULASI' && item.phase !== 'FASE_KONFIRMASI_TREN') continue;
+    mergeLongTerm({
+      symbol: item.symbol,
+      price: item.lastPrice,
+      category: 'BACKDOOR',
+      priority: item.phase === 'FASE_AWAL_AKUMULASI' ? 91 : 85,
+      badges: [item.catalystLabel],
+      metrics: `MCap ${item.marketCapTrillionIdr !== null ? `Rp ${item.marketCapTrillionIdr}T` : 'N/A'} · Insider ${item.insiderPct !== null ? `${item.insiderPct}%` : 'N/A'} · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low`,
+      trailStop: item.ema20,
+    });
+  }
+
+  const allLongTerm = Array.from(longTermMap.values()).sort((a, b) => b.priority - a.priority);
+  const topFundamental = allLongTerm.filter((x) => x.category === 'FUNDAMENTAL').slice(0, 4);
+  const topBackdoor = allLongTerm.filter((x) => x.category === 'BACKDOOR').slice(0, 3);
+  const combinedLongTerm = [...topFundamental, ...topBackdoor];
+
+  lines.push('');
+  lines.push(`[2] JANGKA PANJANG — FUNDAMENTAL & BACKDOOR (${combinedLongTerm.length}):`);
+  if (combinedLongTerm.length > 0) {
+    combinedLongTerm.forEach((item) => {
+      const lotCost = formatRupiah(item.price * 100);
+      const budgetTag = item.price <= 3000 ? ' | <2Jt' : '';
+      const trailText = item.trailStop ? ` | Trail EMA20 ${formatRupiah(item.trailStop)}` : '';
+      lines.push(
+        `- [${item.category}] ${item.symbol} (${formatRupiah(item.price)} · ${lotCost}/lot${budgetTag}) · ${item.badges.join(' + ')} · ${item.metrics}${trailText}`
+      );
+    });
+    lines.push('  Strategi: Cicil bertahap (3 termin). Porsi utama di [FUNDAMENTAL], porsi kecil terukur di [BACKDOOR] dengan trailing EMA20.');
+  } else {
+    lines.push('- Belum ada emiten jangka panjang fundamental/backdoor terkonfirmasi minggu ini.');
+  }
+
+  // =========================================================================
+  // [3] RADAR IPO RINGKAS (HANYA AKAN IPO & BARU H+1..H+5 — TANPA ALERT KELUAR IPO)
+  // =========================================================================
+  const freshListings = (report.ipoRadar?.activeNewListings ?? []).filter((i) => i.tradingDay <= 5);
+  const upcomingIpos = report.ipoRadar?.upcomingIpos ?? [];
+  if (freshListings.length > 0 || upcomingIpos.length > 0) {
     lines.push('');
-    lines.push(
-      `[2B] RADAR PRA-LONJAKAN SORE — POLA 1 (VOLUME KERING & JENUH TAMPUNG 15:00 WIB — ${preSurgeList.length}):`
-    );
-    preSurgeList.slice(0, 7).forEach((item) => {
-      const lotCost = formatRupiah(item.lastPrice * 100);
-      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
-      const patternTag =
-        item.subPattern === 'VOLUME_DRY_UP'
-          ? `VOL KERING -${item.dryUpPct}%`
-          : `JENUH RSI ${item.rsi14}`;
-      const soreTag =
-        item.lastHourVolSharePct !== null ? ` · Vol Jam Akhir ${item.lastHourVolSharePct}%` : '';
-      const gradeTag = item.grade === 'SIAP_SORE' ? 'SIAP SORE' : 'PANTAU 15:30';
-      const fundTag =
-        item.peRatio !== null || item.roePct !== null
-          ? ` | PER ${item.peRatio?.toFixed(1) ?? '-'}x · ROE ${item.roePct?.toFixed(0) ?? '-'}%`
+    lines.push(`[3] RADAR IPO (AKAN / BARU MELANTAI):`);
+    upcomingIpos.slice(0, 3).forEach((item) => {
+      const araText =
+        item.estimatedAraPrice && item.araLimitPct
+          ? ` · Est. ARA ${formatRupiah(item.estimatedAraPrice)} (+${item.araLimitPct}%)`
           : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotCost}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${gradeTag} | ${patternTag}${budgetTag}] · Lantai ${item.floorDays}H (+${item.distToSupportPct.toFixed(1)}% Supp)${soreTag}${fundTag} | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
+        `- [AKAN IPO] ${item.symbol} (${item.priceRangeText}${
+          item.ipoValueBillionIdr ? `, Emisi Rp ${item.ipoValueBillionIdr.toFixed(1)}M` : ''
+        }${araText}) -> ${item.autoVerdictLabel}`
       );
     });
-    lines.push(
-      '  Cek 15:30 WIB: Untuk Volume Kering pastikan top buyer lonjakan lalu belum distribusi; untuk Jenuh Lantai pastikan Bid lantai tebal & tidak diguyur akhir sesi.'
-    );
-  }
-
-  // [3] RADAR MULTI-BAGGER JANGKA MENENGAH (AUDIT LAPORAN KEUANGAN: SUPER-RUNNER FUNDAMENTAL vs POLA MGLV)
-  if (report.multiBaggerCandidates.length > 0) {
-    const fundamentalRunners = report.multiBaggerCandidates.filter(
-      (i) => i.fundamentalProfile === 'SUPER_RUNNER_FUNDAMENTAL'
-    );
-    const speculativeMglv = report.multiBaggerCandidates.filter(
-      (i) => i.fundamentalProfile !== 'SUPER_RUNNER_FUNDAMENTAL'
-    );
-
-    if (fundamentalRunners.length > 0) {
-      lines.push('');
-      lines.push(`[3A] MULTI-BAGGER FUNDAMENTAL (LABA & NERACA SEHAT + AKUMULASI STAGE-2):`);
-      fundamentalRunners.slice(0, 4).forEach((item) => {
-        const lotCost = formatRupiah(item.lastClose * 100);
-        const finMeta = `PER ${item.peRatio?.toFixed(1) ?? '-'}x | PBV ${item.pbvRatio?.toFixed(2) ?? '-'}x | ROE ${item.roePct?.toFixed(1) ?? '-'}% | DER ${item.derRatio?.toFixed(2) ?? '-'}x`;
-        lines.push(
-          `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.stage === 'SIAP_BREAKOUT' ? 'SIAP BREAKOUT' : 'BASE AKUMULASI'} ${item.score}/${item.totalSymptoms}] · ${finMeta} | Pivot ${formatRupiah(item.pivotPrice)} | Trail EMA20 ${formatRupiah(item.ema20)}`
-        );
-      });
-    }
-
-    if (speculativeMglv.length > 0) {
-      lines.push('');
-      lines.push(`[3B] SPEKULATIF MULTIBAGGER POLA MGLV (AKUMULASI STAGE-2 — NON-FUNDAMENTAL / WAJIB TRAIL EMA20):`);
-      speculativeMglv.slice(0, 4).forEach((item) => {
-        const lotCost = formatRupiah(item.lastClose * 100);
-        const finMeta = `PER ${item.peRatio?.toFixed(1) ?? 'Rugi/N/A'} | PBV ${item.pbvRatio?.toFixed(1) ?? '-'}x | ROE ${item.roePct?.toFixed(1) ?? '-'}%`;
-        lines.push(
-          `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.stage === 'SIAP_BREAKOUT' ? 'SIAP BREAKOUT' : 'BASE AKUMULASI'} ${item.score}/${item.totalSymptoms}] · ${finMeta} | Vol N/T ${item.upDownVolumeRatio15d}x | CL Awal ${formatRupiah(item.cutLoss)} | WAJIB EXIT < EMA20 ${formatRupiah(item.ema20)}`
-        );
-      });
-      lines.push('  Peringatan Pola MGLV: Kenaikan tipe ini digerakkan supply-lock/bandar, bukan laba bersih. Gunakan porsi kecil & JANGAN simpan jika jebol EMA20!');
-    }
-  }
-
-  // [3C] RADAR DINI AKUISISI / BACKDOOR LISTING (POLA MGLV AWAL 2025 — TERPISAH TOTAL)
-  const earlyAcq = (report.acquisitionRadar ?? []).filter(
-    (a) => a.phase === 'FASE_AWAL_AKUMULASI' || a.phase === 'FASE_KONFIRMASI_TREN'
-  );
-  if (earlyAcq.length > 0) {
-    lines.push('');
-    lines.push(`[3C] RADAR DINI AKUISISI / BACKDOOR LISTING (POLA MGLV AWAL — ${earlyAcq.length}):`);
-    earlyAcq.slice(0, 5).forEach((item) => {
-      const faseTag =
-        item.phase === 'FASE_AWAL_AKUMULASI' ? 'FASE AWAL' : 'KONFIRMASI TREN';
-      const capText = item.marketCapTrillionIdr !== null ? `MCap Rp ${item.marketCapTrillionIdr}T` : 'MCap N/A';
-      const insText = item.insiderPct !== null ? `Insider ${item.insiderPct}%` : 'Insider N/A';
-      const lotText = formatRupiah(item.lastPrice * 100);
-      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotText}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${faseTag} | ${item.catalystLabel} | ${item.score}/${item.totalChecks}${budgetTag}] · ${capText} · ${insText} · +${item.gainFrom52wLowPct.toFixed(0)}% dr 52W Low · Trail EMA20 ${formatRupiah(item.ema20)}`
-      );
-    });
-    lines.push('  Strategi Korporasi: Porsi kecil terukur, cek keterbukaan resmi IDX, dan WAJIB jaga Trailing Stop EMA20.');
-  }
-
-  // [3D] STEALTH BASE MINGGUAN 2-TAHAP (HANYA KERANJANG A BACKDOOR & KERANJANG B COMPOUNDER — BEBAS SAHAM BIASA)
-  const stealthQualified = (report.stealthBaseRadar ?? []).filter(
-    (s) => s.bucket === 'BACKDOOR_CANGKANG' || s.bucket === 'COMPOUNDER_FUNDAMENTAL'
-  );
-  if (stealthQualified.length > 0) {
-    lines.push('');
-    lines.push(`[3D] STEALTH BASE MINGGUAN 2-TAHAP (PANTAU PROGRES MINGGUAN & PRA-BERITA — ${stealthQualified.length}):`);
-    stealthQualified.slice(0, 8).forEach((item) => {
-      const stageTag =
-        item.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
-          ? `ARAH JELAS · BERTAHAN ${item.weeksInZone}M`
-          : item.convictionStage === 'TERKONFIRMASI_BERTAHAN'
-            ? `BERTAHAN ${item.weeksInZone}M`
-            : item.convictionStage === 'BARU_MASUK'
-              ? 'BARU MASUK M1'
-              : 'SIAGA BASE';
-      const bucketTag =
-        item.bucket === 'BACKDOOR_CANGKANG'
-          ? 'KERANJANG A: CANGKANG/BACKDOOR'
-          : 'KERANJANG B: COMPOUNDER LABA';
-      const lotText = formatRupiah(item.lastPrice * 100);
-      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
-      const shellTag = item.discoverySource === 'AUTO_SHELL_BEI' ? ' | PRA-BERITA BEI' : '';
-      const trackText =
-        item.firstTriggerDate && item.firstTriggerPrice
-          ? ` · Masuk ${item.firstTriggerDate} (${formatRupiah(item.firstTriggerPrice)} -> ${
-              (item.gainSinceFirstTriggerPct ?? 0) >= 0 ? '+' : ''
-            }${(item.gainSinceFirstTriggerPct ?? 0).toFixed(1)}%)`
+    freshListings.slice(0, 2).forEach((item) => {
+      const gainText =
+        item.gainFromIpoPct !== null
+          ? `, ${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}% dr IPO`
           : '';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotText}/lot, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${stageTag} | ${bucketTag}${shellTag}${budgetTag}] · Vol 4M ${item.volSurge4wVs20w}x · U/D 8M ${item.upDownVolRatio8w}x${trackText} | Trail EMA20M ${formatRupiah(item.trailingStopWeeklyEma20)}`
+        `- [BARU H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}${gainText}) -> ${item.autoVerdictLabel}`
       );
     });
-    lines.push('  Panduan Keyakinan: BARU MASUK = tandai & pantau dulu; BERTAHAN 2M = mulai terbentuk; ARAH JELAS (>=3M naik rapi di atas EMA20M) = titik keyakinan mulai cicil bertahap.');
   }
 
-  // [4] RADAR VALUE WARREN BUFFETT (ANTI-RUGI & COMPOUNDING)
-  if (report.buffettCandidates && report.buffettCandidates.length > 0) {
+  // =========================================================================
+  // [4] PERINGATAN BAHAYA KRITIS (HANYA KRITIS — TANPA SPAM)
+  // =========================================================================
+  const criticalExits = report.exitAlerts.filter((e) => e.exitUrgency === 'KRITIS').slice(0, 3);
+  if (criticalExits.length > 0) {
     lines.push('');
-    lines.push(`[4] RADAR VALUE WARREN BUFFETT (ANTI-RUGI & COMPOUNDING — ${report.buffettCandidates.length}):`);
-    report.buffettCandidates.slice(0, 5).forEach((item) => {
-      const lotCost = formatRupiah(item.lastClose * 100);
-      const budgetTag = item.lastClose <= 3000 ? ' | <2Jt' : '';
+    lines.push(`[4] PERINGATAN BAHAYA KRITIS (${criticalExits.length}):`);
+    criticalExits.forEach((item) => {
+      const reasonText = item.reasons[0] || 'Breakdown tren & distribusi';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot) [${item.score}/${item.totalPillars} Pilar${budgetTag}] · PER ${item.peRatio?.toFixed(1) ?? '-'}x | PBV ${item.pbvRatio?.toFixed(2) ?? '-'}x | ROE ${item.roePct?.toFixed(1) ?? '-'}% | Div ${item.dividendYieldPct?.toFixed(1) ?? '0'}% | Nilai Wajar ${item.intrinsicValue ? formatRupiah(item.intrinsicValue) : '-'} (MoS ${item.marginOfSafetyPct?.toFixed(0) ?? '-'}% / Upside +${item.upsideToIntrinsicPct?.toFixed(0) ?? '-'}%)`
+        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%): ${reasonText}`
       );
     });
-    lines.push('  Strategi: Cicil bertahap (3 termin) di zona diskon, bukan all-in. Tahan untuk dividen + capital gain.');
-  }
-
-  // [5] RADAR IPO & ALERT KELUAR BANDAR
-  if (report.ipoRadar) {
-    lines.push('');
-    lines.push('[5] RADAR IPO OTOMATIS & ALERT KELUAR BANDAR:');
-    if (report.ipoRadar.exitAlerts && report.ipoRadar.exitAlerts.length > 0) {
-      lines.push(
-        `ALERT KELUAR IPO — DETEKSI DINI BANDAR / DANA BESAR KELUAR (${report.ipoRadar.exitAlerts.length}):`
-      );
-      report.ipoRadar.exitAlerts.slice(0, 5).forEach((item) => {
-        const tag = item.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
-        const vsIpo =
-          item.ipoPrice !== null && item.gainFromIpoPct !== null
-            ? `vs IPO ${formatRupiah(item.ipoPrice)} (${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}%)`
-            : '';
-        const vsAth =
-          item.athPrice !== null && item.drawdownFromAthPct !== null
-            ? `${item.drawdownFromAthPct.toFixed(1)}% dr ATH ${formatRupiah(item.athPrice)}`
-            : '';
-        const priceContext = [vsIpo, vsAth].filter(Boolean).join(' · ');
-        const topTriggers =
-          item.triggers.length > 0 ? item.triggers.slice(0, 2).join(' · ') : item.headline;
-        lines.push(
-          `- [IPO ${tag} H+${item.tradingDay} | Skor Bahaya ${item.dangerScore}] ${item.symbol}: ${formatRupiah(item.livePrice)}${priceContext ? ` (${priceContext})` : ''} | Trailing Stop ${formatRupiah(item.trailingStopPrice)}`
-        );
-        lines.push(`  Pemicu: ${topTriggers}`);
-        if (item.actionPlan) {
-          lines.push(`  Aksi Keluar: ${item.actionPlan}`);
-        }
-      });
-      lines.push(
-        '  Cek Broker: Pantau Broker Summary Underwriter & Foreign Net Sell di sekuritas — jangan tunggu ARB jika bid menipis.'
-      );
-    } else {
-      lines.push(
-        '- ALERT KELUAR IPO: Semua emiten IPO aktif terpantau aman (belum ada sinyal distribusi bandar / jebol trailing stop).'
-      );
-    }
-
-    if (report.ipoRadar.activeNewListings.length > 0) {
-      report.ipoRadar.activeNewListings.slice(0, 4).forEach((item) => {
-        const gainText =
-          item.gainFromIpoPct !== null
-            ? `, ${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}% dr IPO`
-            : '';
-        lines.push(
-          `- [BARU IPO H+${item.tradingDay}] ${item.symbol} (${formatRupiah(item.livePrice)}${gainText}) -> ${item.autoVerdictLabel}`
-        );
-        lines.push(`  Keputusan: ${item.autoDecisionSummary}`);
-      });
-    } else {
-      lines.push('- Baru Melantai (H+1..H+15): Belum ada emiten baru melantai hari ini.');
-    }
-
-    if (report.ipoRadar.upcomingIpos.length > 0) {
-      report.ipoRadar.upcomingIpos.slice(0, 4).forEach((item) => {
-        const araText =
-          item.estimatedAraPrice && item.araLimitPct
-            ? ` · Est. ARA H1 ${formatRupiah(item.estimatedAraPrice)} (+${item.araLimitPct}%)`
-            : '';
-        lines.push(
-          `- [AKAN IPO] ${item.symbol} (${item.priceRangeText}${
-            item.ipoValueBillionIdr ? `, Emisi Rp ${item.ipoValueBillionIdr.toFixed(1)}M` : ''
-          }${araText}) -> ${item.autoVerdictLabel}`
-        );
-        if (item.autoDecisionSummary) {
-          lines.push(`  Catatan: ${item.autoDecisionSummary}`);
-        }
-      });
-    }
-  } else {
-    lines.push('');
-    lines.push('[5] RADAR IPO OTOMATIS & ALERT KELUAR BANDAR: Feed IPO sedang dimuat ulang, coba jalankan ulang bila kosong.');
-  }
-
-  // [6] PERINGATAN KELUAR & SETUP SWING DISIPLIN
-  lines.push('');
-  if (report.exitAlerts.length > 0) {
-    lines.push(`[6A] PERINGATAN KELUAR / JEBAKAN (${report.exitAlerts.length}):`);
-    report.exitAlerts.slice(0, 5).forEach((item) => {
-      const reasonText =
-        item.reasons.length > 0 ? item.reasons.slice(0, 2).join(' · ') : 'Breakdown teknikal';
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(2)}%) [${item.exitUrgency}]: ${reasonText}`
-      );
-    });
-  } else {
-    lines.push('[6A] PERINGATAN KELUAR: Tidak ada breakdown kritis terdeteksi.');
   }
 
   lines.push('');
-  if (report.buySetups.length > 0) {
-    lines.push(`[6B] SETUP SWING DISIPLIN LOLOS ANTI-JEBAKAN (${report.buySetups.length}):`);
-    report.buySetups.slice(0, 5).forEach((item) => {
-      const lotCost = formatRupiah(item.lastClose * 100);
-      const budgetTag = item.lastClose <= 3000 ? ' | <2Jt' : '';
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)} · ${lotCost}/lot${budgetTag}) · Entry ${formatRupiah(item.entryMin)}-${formatRupiah(item.entryMax)} | CL ${formatRupiah(item.cutLoss)} | TP1 ${formatRupiah(item.tp1)} (R:R 1:${item.riskRewardRatio})`
-      );
-    });
-  } else {
-    lines.push('[6B] SETUP SWING DISIPLIN: Belum ada emiten lolos seluruh filter disiplin hari ini.');
-  }
-
-  lines.push('');
-  lines.push(
-    'Disclaimer: Probabilitas berbasis basis data historis & indikator teknikal. Wajib disiplin Cut Loss.'
-  );
+  lines.push('Disiplin Cut Loss & verifikasi Broker Summary sebelum eksekusi.');
   return lines.join('\n');
 }
 
 export function buildIntraday5mAlertMessage(
   report: Omit<CronScanReport, 'notifications'>
 ): string | null {
-  const staircases = (report.dayTradeCandidates ?? []).filter(
-    (item) => item.isStaircase || item.setupType === 'STAIRCASE_VWAP'
-  );
-  const regularDayTrades = (report.dayTradeCandidates ?? []).filter(
-    (item) => !item.isStaircase && item.setupType !== 'STAIRCASE_VWAP'
-  );
-  const silentAccumBsjp = report.bsjpCandidates.filter((item) => item.mode === 'AKUMULASI_DIAM');
-  const preSurgeReady = (report.preSurgeRadar ?? []).filter((item) => item.grade === 'SIAP_SORE');
-  const ipoExits = (report.ipoRadar?.exitAlerts ?? []).filter(
-    (item) => item.tradingDay <= 30 || item.dangerScore >= 5
-  );
+  // ONLY fire intraday ping on genuinely strong 1-2 day live triggers (ZERO IPO exit alerts, ZERO weak noise!)
+  const liveLines: Array<{ symbol: string; priority: number; text: string }> = [];
+  const seen = new Set<string>();
 
-  if (
-    staircases.length === 0 &&
-    regularDayTrades.length === 0 &&
-    silentAccumBsjp.length === 0 &&
-    preSurgeReady.length === 0 &&
-    ipoExits.length === 0
-  ) {
-    return null; // Suppress noise on 5-minute pings when no live intraday trigger exists
+  for (const item of report.dayTradeCandidates ?? []) {
+    if (item.rvolIntraday < 1.8) continue;
+    if (seen.has(item.symbol)) continue;
+    seen.add(item.symbol);
+    const isStair = item.isStaircase || item.setupType === 'STAIRCASE_VWAP';
+    const tag = isStair ? `TANGGA 5M (${item.staircaseSteps ?? 3}x)` : 'BREAKOUT 5M';
+    liveLines.push({
+      symbol: item.symbol,
+      priority: isStair ? 96 : 88,
+      text: `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${tag} · RVOL ${item.rvolIntraday.toFixed(1)}x] | VWAP ${formatRupiah(item.vwap)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`,
+    });
   }
 
+  for (const item of report.preSurgeRadar ?? []) {
+    if (item.grade !== 'SIAP_SORE') continue;
+    // On 5m intraday pings, only alert live IGNITION_1_2H or perfect 5/5 JENUH_TAMPUNG_SORE
+    if (item.subPattern !== 'IGNITION_1_2H' && !(item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score === 5)) {
+      continue;
+    }
+    if (seen.has(item.symbol)) continue;
+    seen.add(item.symbol);
+    const tag =
+      item.subPattern === 'IGNITION_1_2H'
+        ? `MESIN MENYALA · Vol ${item.volRatio20d.toFixed(1)}x`
+        : `JENUH LANTAI RSI ${item.rsi14}`;
+    liveLines.push({
+      symbol: item.symbol,
+      priority: item.subPattern === 'IGNITION_1_2H' ? 94 : 84,
+      text: `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${tag}] | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`,
+    });
+  }
+
+  for (const item of report.bsjpCandidates) {
+    if (item.grade !== 'PRIORITAS' || item.winRateNextDayPct < 65 || item.morningFadeRatePct > 35) {
+      continue;
+    }
+    if (seen.has(item.symbol)) continue;
+    seen.add(item.symbol);
+    const tag = item.mode === 'AKUMULASI_DIAM' ? 'AKUMULASI DIAM' : 'BSJP PRIORITAS';
+    liveLines.push({
+      symbol: item.symbol,
+      priority: 90,
+      text: `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${tag} · WR ${item.winRateNextDayPct.toFixed(0)}%] | TP1 ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`,
+    });
+  }
+
+  if (liveLines.length === 0) {
+    return null; // Stay completely silent when no genuinely strong 1-2 day signal is firing
+  }
+
+  liveLines.sort((a, b) => b.priority - a.priority);
+
   const lines: string[] = [];
-  lines.push(`PILAR IDX — PING 5-MENIT (RADAR AKUMULASI & TANGGA NAIK LIVE)`);
+  lines.push(`PILAR IDX — ALERT LIVE PELUANG NAIK 1–2 HARI`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
   if (report.ihsg) {
     const sign = report.ihsg.changePct >= 0 ? '+' : '';
-    lines.push(`IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%)`);
+    lines.push(
+      `IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%)`
+    );
   }
-
-  if (staircases.length > 0) {
-    lines.push('');
-    lines.push(`[TANGGA NAIK BERJENJANG 5-MENIT — SEBELUM ATH (${staircases.length})]:`);
-    staircases.slice(0, 5).forEach((item) => {
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [Tangga ${item.staircaseSteps ?? 3}x · Ruang ARA +${(item.roomToAraPct ?? 0).toFixed(0)}%] · RVOL ${item.rvolIntraday.toFixed(1)}x | VWAP ${formatRupiah(item.vwap)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
-      );
-    });
-  }
-
-  if (regularDayTrades.length > 0) {
-    lines.push('');
-    lines.push(`[DAY TRADER 5M BREAKOUT / PULLBACK VWAP (${regularDayTrades.length})]:`);
-    regularDayTrades.slice(0, 4).forEach((item) => {
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.setupType === 'PULLBACK_VWAP' ? 'PULLBACK VWAP' : 'BREAKOUT AWAL'}] · RVOL ${item.rvolIntraday.toFixed(1)}x | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
-      );
-    });
-  }
-
-  if (silentAccumBsjp.length > 0) {
-    lines.push('');
-    lines.push(`[AKUMULASI DIAM-DIAM (HARGA TENANG + VOLUME MELEDAK — ${silentAccumBsjp.length})]:`);
-    silentAccumBsjp.slice(0, 4).forEach((item) => {
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${item.grade}] · WR 6B ${item.winRateNextDayPct.toFixed(0)}% | TP1 ${formatRupiah(item.morningTp1)} | CL ${formatRupiah(item.morningCutLoss)}`
-      );
-    });
-  }
-
-  if (preSurgeReady.length > 0) {
-    lines.push('');
-    lines.push(`[RADAR PRA-LONJAKAN SORE — POLA 1 (VOLUME KERING & JENUH LANTAI — ${preSurgeReady.length})]:`);
-    preSurgeReady.slice(0, 5).forEach((item) => {
-      const patternTag =
-        item.subPattern === 'VOLUME_DRY_UP'
-          ? `VOL KERING -${item.dryUpPct}%`
-          : `JENUH RSI ${item.rsi14}`;
-      const soreTag =
-        item.lastHourVolSharePct !== null ? ` · Vol Sore ${item.lastHourVolSharePct}%` : '';
-      lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${patternTag}${soreTag}] | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`
-      );
-    });
-  }
-
-  if (ipoExits.length > 0) {
-    lines.push('');
-    lines.push(`[ALERT KELUAR IPO — DETEKSI DINI BANDAR KELUAR (${ipoExits.length})]:`);
-    ipoExits.slice(0, 4).forEach((item) => {
-      const tag = item.urgency === 'KELUAR_DARURAT' ? 'KELUAR DARURAT' : 'WASPADA DISTRIBUSI';
-      const vsIpo =
-        item.ipoPrice !== null && item.gainFromIpoPct !== null
-          ? `vs IPO ${formatRupiah(item.ipoPrice)} (${item.gainFromIpoPct >= 0 ? '+' : ''}${item.gainFromIpoPct.toFixed(1)}%)`
-          : '';
-      const vsAth =
-        item.athPrice !== null && item.drawdownFromAthPct !== null
-          ? `${item.drawdownFromAthPct.toFixed(1)}% dr ATH ${formatRupiah(item.athPrice)}`
-          : '';
-      const ctx = [vsIpo, vsAth].filter(Boolean).join(' · ');
-      const topTriggers =
-        item.triggers.length > 0 ? item.triggers.slice(0, 2).join(' · ') : item.headline;
-      lines.push(
-        `- ${item.symbol} H+${item.tradingDay} (${formatRupiah(item.livePrice)}${ctx ? ` · ${ctx}` : ''}) [${tag} | Skor ${item.dangerScore}] | Trail ${formatRupiah(item.trailingStopPrice)}`
-      );
-      lines.push(`  Pemicu: ${topTriggers}`);
-      if (item.actionPlan) {
-        lines.push(`  Aksi Keluar: ${item.actionPlan}`);
-      }
-    });
-  }
-
   lines.push('');
-  lines.push('Wajib cek bid/offer & Broker Summary sebelum eksekusi. Disiplin CL tepat di bawah VWAP.');
+  lines.push(`[PELUANG NAIK 1–2 HARI — PROBABILITAS TINGGI (${Math.min(liveLines.length, 5)})]:`);
+  liveLines.slice(0, 5).forEach((item) => lines.push(item.text));
+  lines.push('');
+  lines.push('Cek Broker Summary & orderbook sebelum masuk. Disiplin Cut Loss.');
   return lines.join('\n');
 }
 
@@ -1248,23 +1221,12 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  const wibHour = Number(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Jakarta',
-      hour: '2-digit',
-      hour12: false,
-    }).format(new Date())
-  );
-  const isAfternoonWindow = wibHour >= 14 && wibHour <= 16;
-
   const [scan, ipoDiscovery, dayTradeScan, acqDiscovery, preSurgeDiscovery] = await Promise.all([
     scanIdxMarket({ forceRefresh: forceDaily }),
-    discoverAndAnalyzeIpos(mode === 'full' && forceDaily).catch(() => null),
+    mode === 'full' ? discoverAndAnalyzeIpos(forceDaily).catch(() => null) : Promise.resolve(null),
     scanIntradayDayTrade(true).catch(() => null),
     mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
-    mode === 'full' || isAfternoonWindow
-      ? scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null)
-      : Promise.resolve(null),
+    scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
   ]);
 
   const stealthDiscovery =
@@ -1584,7 +1546,7 @@ export async function executeCronScan(
         notifications: {
           telegramSent: false,
           discordSent: false,
-          message: 'Ping 5-menit selesai: belum ada sinyal Tangga Naik 5m / Akumulasi Diam / IPO Exit (notifikasi ditahan agar tidak spam).',
+          message: 'Ping 5-menit selesai: belum ada sinyal Peluang Naik 1–2 Hari probabilitas tinggi (notifikasi ditahan agar tidak spam).',
         },
       };
     }
