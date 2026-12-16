@@ -748,11 +748,18 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     });
   }
 
-  // 2b. Live Ignition 1-2 Hari & Jenuh Tampung Sore Berfundamental (ANTI-FAKEOUT & PROBABILITY GATED)
+  // 2b. Live Ignition 1-2 Hari, Kerek Pelan (Pola DEWI), & Jenuh Tampung Sore (ANTI-FAKEOUT & PROBABILITY GATED)
+  let kerekAdded = 0;
   let jenuhAdded = 0;
   let dryUpAdded = 0;
   for (const item of report.preSurgeRadar ?? []) {
     if (item.subPattern === 'ROKET_BANGUN') continue; // Sudah masuk judul khusus [1] RADAR ROKET BANGUN
+    if (
+      item.subPattern === 'ALARM_DISTRIBUSI' ||
+      item.distributionStatus === 'SIAP_JUAL_DISTRIBUSI'
+    ) {
+      continue; // DILARANG masuk daftar beli — otomatis masuk blok [5] ALARM JUAL DISTRIBUSI
+    }
     if (item.grade !== 'SIAP_SORE') continue;
     if (item.backtestQuality === 'RAWAN_FAKEOUT') continue;
     const prob = item.winProbabilityPct ?? 60;
@@ -777,6 +784,28 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         detail: `Vol ${item.volRatio20d.toFixed(1)}x${btText}${speciesShort}${allocText}`,
         tp1: item.tp1,
         cutLoss: item.cutLoss,
+      });
+    } else if (
+      item.subPattern === 'KEREK_PELAN' &&
+      item.score >= 4 &&
+      kerekAdded < 2
+    ) {
+      kerekAdded++;
+      const insiderPart =
+        item.insidersPct !== null && item.insidersPct !== undefined
+          ? `Insider ${item.insidersPct.toFixed(0)}% · `
+          : '';
+      const cautionPart = item.distributionStatus === 'WASPADA_CHURNING' ? 'WASPADA Valuasi/Vol · ' : '';
+      const sellFloor = item.sellTriggerPrice ?? item.cutLoss;
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 89 + Math.round(prob / 6),
+        tag: `KEREK PELAN (DEWI) · Kunci ${item.clvHighCount10d ?? 0}/10H · Prob ${prob}%`,
+        detail: `${cautionPart}${insiderPart}Jual jika < ${formatRupiah(sellFloor)}${allocText}`,
+        tp1: item.tp1,
+        cutLoss: sellFloor,
       });
     } else if (item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score >= 4 && jenuhAdded < 2) {
       jenuhAdded++;
@@ -1022,16 +1051,37 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   }
 
   // =========================================================================
-  // [5] PERINGATAN BAHAYA KRITIS (HANYA KRITIS — TANPA SPAM)
+  // [5] PERINGATAN BAHAYA KRITIS & ALARM JUAL DISTRIBUSI (WAJIB PANTAU)
   // =========================================================================
-  const criticalExits = report.exitAlerts.filter((e) => e.exitUrgency === 'KRITIS').slice(0, 3);
-  if (criticalExits.length > 0) {
+  const distributionAlarms = (report.preSurgeRadar ?? [])
+    .filter(
+      (p) =>
+        p.subPattern === 'ALARM_DISTRIBUSI' ||
+        p.distributionStatus === 'SIAP_JUAL_DISTRIBUSI'
+    )
+    .slice(0, 3);
+  const distAlarmSymbols = new Set(distributionAlarms.map((d) => d.symbol));
+  const criticalExits = report.exitAlerts
+    .filter((e) => e.exitUrgency === 'KRITIS' && !distAlarmSymbols.has(e.symbol))
+    .slice(0, 3);
+  const totalDangerAlerts = distributionAlarms.length + criticalExits.length;
+
+  if (totalDangerAlerts > 0) {
     lines.push('');
-    lines.push(`[5] PERINGATAN BAHAYA KRITIS (${criticalExits.length}):`);
+    lines.push(`[5] PERINGATAN BAHAYA KRITIS & ALARM JUAL DISTRIBUSI (${totalDangerAlerts}):`);
+    distributionAlarms.forEach((item) => {
+      const reason =
+        item.distributionWarnings?.[0] ||
+        `Volume Churning ${item.volRatio20d.toFixed(1)}x / Patah Tangga EMA10`;
+      const sellFloor = item.sellTriggerPrice ?? item.cutLoss;
+      lines.push(
+        `- [ALARM DISTRIBUSI — SEGERA JUAL] ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%): ${reason} | Batas Jual ${formatRupiah(sellFloor)} · Cek YP/XL/PD di Broksum`
+      );
+    });
     criticalExits.forEach((item) => {
       const reasonText = item.reasons[0] || 'Breakdown tren & distribusi';
       lines.push(
-        `- ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%): ${reasonText}`
+        `- [BAHAYA KRITIS] ${item.symbol} (${formatRupiah(item.lastClose)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%): ${reasonText}`
       );
     });
   }
@@ -1045,17 +1095,38 @@ export function buildIntraday5mAlertMessage(
   report: Omit<CronScanReport, 'notifications'>
 ): string | null {
   const regime = deriveAlertRegime(report);
+  const sellAlarmLines: string[] = [];
   const rocketLines: string[] = [];
   const liveLines: Array<{ symbol: string; priority: number; text: string }> = [];
   const seen = new Set<string>();
   const minRvol5m = regime.isDefensive ? 2.2 : 1.8;
+
+  // 0. Urgent Mandatory Sell / Distribution Alarm Ping (fired immediately before ARB)
+  for (const item of report.preSurgeRadar ?? []) {
+    if (
+      item.subPattern !== 'ALARM_DISTRIBUSI' &&
+      item.distributionStatus !== 'SIAP_JUAL_DISTRIBUSI'
+    ) {
+      continue;
+    }
+    if (seen.has(item.symbol)) continue;
+    seen.add(item.symbol);
+    const reason =
+      item.distributionWarnings?.[0] ||
+      `Vol ${item.volRatio20d.toFixed(1)}x gagal bertahan di puncak / patah EMA10`;
+    const sellFloor = item.sellTriggerPrice ?? item.cutLoss;
+    sellAlarmLines.push(
+      `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [WAJIB JUAL — DISTRIBUSI] ${reason} | Batas Keluar ${formatRupiah(sellFloor)}`
+    );
+  }
 
   // Dedicated Live Rocket Awakening Ping (Pola MGLV/PACK/CBRE)
   for (const item of report.preSurgeRadar ?? []) {
     if (
       item.subPattern !== 'ROKET_BANGUN' ||
       item.score < 4 ||
-      item.backtestQuality === 'RAWAN_FAKEOUT'
+      item.backtestQuality === 'RAWAN_FAKEOUT' ||
+      item.distributionStatus === 'SIAP_JUAL_DISTRIBUSI'
     ) {
       continue;
     }
@@ -1092,12 +1163,19 @@ export function buildIntraday5mAlertMessage(
   }
 
   for (const item of report.preSurgeRadar ?? []) {
-    if (item.subPattern === 'ROKET_BANGUN') continue;
+    if (
+      item.subPattern === 'ROKET_BANGUN' ||
+      item.subPattern === 'ALARM_DISTRIBUSI' ||
+      item.distributionStatus === 'SIAP_JUAL_DISTRIBUSI'
+    ) {
+      continue;
+    }
     if (item.grade !== 'SIAP_SORE' || item.backtestQuality === 'RAWAN_FAKEOUT') continue;
     const prob = item.winProbabilityPct ?? 60;
     if (prob < regime.minProb) continue;
     if (
       item.subPattern !== 'IGNITION_1_2H' &&
+      !(item.subPattern === 'KEREK_PELAN' && item.score >= 4) &&
       !(item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score === 5)
     ) {
       continue;
@@ -1108,14 +1186,22 @@ export function buildIntraday5mAlertMessage(
       (item.backtestSampleCount ?? 0) >= 3 && item.backtestWinRate2dPct !== undefined
         ? ` · BT ${item.backtestWinRate2dPct}%`
         : '';
+    const sellFloor = item.sellTriggerPrice ?? item.cutLoss;
     const tag =
       item.subPattern === 'IGNITION_1_2H'
         ? `MENYALA · Prob ${prob}% · Vol ${item.volRatio20d.toFixed(1)}x${btSuffix}`
-        : `JENUH RSI ${item.rsi14} · Prob ${prob}%${btSuffix}`;
+        : item.subPattern === 'KEREK_PELAN'
+          ? `KEREK PELAN (DEWI) · Kunci ${item.clvHighCount10d ?? 0}/10H · Prob ${prob}%`
+          : `JENUH RSI ${item.rsi14} · Prob ${prob}%${btSuffix}`;
     liveLines.push({
       symbol: item.symbol,
-      priority: item.subPattern === 'IGNITION_1_2H' ? 92 + Math.round(prob / 10) : 84,
-      text: `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${tag}] | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | CL ${formatRupiah(item.cutLoss)}`,
+      priority:
+        item.subPattern === 'IGNITION_1_2H'
+          ? 92 + Math.round(prob / 10)
+          : item.subPattern === 'KEREK_PELAN'
+            ? 89 + Math.round(prob / 12)
+            : 84,
+      text: `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${tag}] | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | Jual jika < ${formatRupiah(sellFloor)}`,
     });
   }
 
@@ -1133,14 +1219,14 @@ export function buildIntraday5mAlertMessage(
     });
   }
 
-  if (rocketLines.length === 0 && liveLines.length === 0) {
+  if (sellAlarmLines.length === 0 && rocketLines.length === 0 && liveLines.length === 0) {
     return null; // Stay completely silent when no genuinely strong signal is firing
   }
 
   liveLines.sort((a, b) => b.priority - a.priority);
 
   const lines: string[] = [];
-  lines.push(`PILAR IDX — ALERT LIVE ROKET BANGUN & PELUANG 1–2 HARI`);
+  lines.push(`PILAR IDX — ALERT LIVE HARIAN, ROKET BANGUN & ALARM JUAL`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
@@ -1150,6 +1236,12 @@ export function buildIntraday5mAlertMessage(
       `IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%) · ${regime.label}`
     );
   }
+  if (sellAlarmLines.length > 0) {
+    lines.push('');
+    lines.push(`[ALARM JUAL — INDIKASI DISTRIBUSI (${Math.min(sellAlarmLines.length, 3)})]:`);
+    sellAlarmLines.slice(0, 3).forEach((t) => lines.push(t));
+    lines.push('  Aksi Wajib: Jika Anda pegang saham di atas, amankan profit / cut loss segera sebelum antrean Bid dicabut (ARB).');
+  }
   if (rocketLines.length > 0) {
     lines.push('');
     lines.push(`[RADAR ROKET BANGUN — POLA MGLV / PACK / CBRE (${Math.min(rocketLines.length, 3)})]:`);
@@ -1158,11 +1250,11 @@ export function buildIntraday5mAlertMessage(
   }
   if (liveLines.length > 0) {
     lines.push('');
-    lines.push(`[PELUANG NAIK 1–2 HARI — PROBABILITAS TINGGI (${Math.min(liveLines.length, 5)})]:`);
+    lines.push(`[PELUANG NAIK 1–2 HARI & KEREK PELAN (${Math.min(liveLines.length, 5)})]:`);
     liveLines.slice(0, 5).forEach((item) => lines.push(item.text));
   }
   lines.push('');
-  lines.push(`${regime.sizeNote} Cek Broker Summary & bid/offer sebelum klik Buy.`);
+  lines.push(`${regime.sizeNote} Cek Broker Summary & bid/offer sebelum klik Buy/Sell.`);
   return lines.join('\n');
 }
 
@@ -1648,7 +1740,7 @@ export async function executeCronScan(
         }))
       : undefined,
     preSurgeRadar: preSurgeDiscovery
-      ? preSurgeDiscovery.candidates.slice(0, 10).map((p) => ({
+      ? preSurgeDiscovery.candidates.slice(0, 24).map((p) => ({
           symbol: p.symbol,
           name: p.name,
           lastPrice: p.lastPrice,
@@ -1669,6 +1761,10 @@ export async function executeCronScan(
           insidersPct: p.insidersPct,
           rocketAwakeningVolX: p.rocketAwakeningVolX,
           rocketDaysSinceAwakening: p.rocketDaysSinceAwakening,
+          clvHighCount10d: p.clvHighCount10d,
+          distributionStatus: p.distributionStatus,
+          distributionWarnings: p.distributionWarnings,
+          sellTriggerPrice: p.sellTriggerPrice,
           dryUpPct: p.dryUpPct,
           volRatio20d: p.volRatio20d,
           lastHourVolSharePct: p.lastHourVolSharePct,

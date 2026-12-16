@@ -567,6 +567,10 @@ export interface CronScanReport {
     insidersPct?: number | null;
     rocketAwakeningVolX?: number | null;
     rocketDaysSinceAwakening?: number | null;
+    clvHighCount10d?: number;
+    distributionStatus?: DistributionStatus;
+    distributionWarnings?: string[];
+    sellTriggerPrice?: number;
     dryUpPct: number;
     volRatio20d: number;
     lastHourVolSharePct: number | null;
@@ -1008,9 +1012,13 @@ export interface StealthBaseRadarResponse {
 
 export type PreSurgeSubPattern =
   | 'ROKET_BANGUN'
+  | 'KEREK_PELAN'
   | 'IGNITION_1_2H'
   | 'VOLUME_DRY_UP'
-  | 'JENUH_TAMPUNG_SORE';
+  | 'JENUH_TAMPUNG_SORE'
+  | 'ALARM_DISTRIBUSI';
+
+export type DistributionStatus = 'AMAN_DIKEREK' | 'WASPADA_CHURNING' | 'SIAP_JUAL_DISTRIBUSI';
 
 export type PreSurgeGrade = 'SIAP_SORE' | 'PANTAU_1530';
 
@@ -1092,6 +1100,7 @@ export interface PreSurgeCandidate {
   lastHourVolSharePct: number | null; // % of today's volume occurring >= 14:45 WIB (e.g., 41% for HEAL)
   lastHourAction: string;
   rsi14: number;
+  ema10: number;
   ema20: number;
   ema50: number;
   support20: number;
@@ -1100,7 +1109,13 @@ export interface PreSurgeCandidate {
   floorDays: number;
   floorRange3dPct: number;
   clvPct: number;
+  clvHighCount10d: number; // How many of last 10 sessions closed >= 68% CLV (DEWI marking-the-close signature)
   obvHolding: boolean;
+  // Distribution & Daily Exit Radar
+  distributionStatus: DistributionStatus;
+  distributionLabel: string;
+  distributionWarnings: string[];
+  sellTriggerPrice: number; // Exact EMA10 / 3-day floor where daily trader must exit before ARB
   // Fundamental safety shield & Tight-Float Rocket DNA
   peRatio: number | null;
   pbvRatio: number | null;
@@ -1137,9 +1152,11 @@ export interface PreSurgeRadarResponse {
     readySoreCount: number;
     watch1530Count: number;
     rocketAwakeningCount: number;
+    kerekPelanCount: number;
     ignition12hCount: number;
     volumeDryUpCount: number;
     jenuhTampungCount: number;
+    alarmDistribusiCount: number;
     highProbCount: number;
   };
   candidates: PreSurgeCandidate[];
