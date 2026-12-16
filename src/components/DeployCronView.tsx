@@ -142,7 +142,7 @@ export function DeployCronView() {
             Uji Langsung Endpoint Cronjob (Ping 5-Menit &amp; Laporan Lengkap)
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Laporan ringkas berprobabilitas tinggi dalam 4 blok: [1] Peluang Naik 1–2 Hari (Baru Menyala, Tangga Naik 5m, BSJP Prioritas, Volume Kering/Jenuh), [2] Jangka Panjang Fundamental &amp; Backdoor terpadu, [3] Radar IPO ringkas (tanpa Alert Keluar IPO), dan [4] Peringatan Bahaya Kritis.
+            Laporan ringkas berprobabilitas tinggi dalam 5 blok: [1] Radar Roket Bangun (Pola MGLV/PACK/CBRE), [2] Peluang Naik 1–2 Hari (Baru Menyala, Tangga Naik 5m, BSJP Prioritas, Volume Kering/Jenuh), [3] Jangka Panjang Fundamental &amp; Backdoor terpadu, [4] Radar IPO ringkas (tanpa Alert Keluar IPO), dan [5] Peringatan Bahaya Kritis.
           </p>
         </div>
 

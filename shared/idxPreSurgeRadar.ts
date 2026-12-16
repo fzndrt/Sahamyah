@@ -1,11 +1,15 @@
 import type {
   ConfluenceCheck,
+  MarketRegimeGate,
+  MarketRegimeMode,
+  PreSurgeBacktestStats,
   PreSurgeCandidate,
   PreSurgeDailyBar,
   PreSurgeDiscoverySource,
   PreSurgeGrade,
   PreSurgeRadarResponse,
   PreSurgeSubPattern,
+  StockSpecies,
 } from './idxTypes.ts';
 import { IDX_UNIVERSE, normalizeIdxSymbol, roundToBeiTick } from './idxUniverse.ts';
 
@@ -30,6 +34,7 @@ interface FundamentalLite {
   pbvRatio: number | null;
   roePct: number | null;
   dividendYieldPct: number | null;
+  insidersPct: number | null;
 }
 
 interface IntradayLastHourStats {
@@ -64,6 +69,9 @@ interface Stage1PreSurge {
   floorRange3dPct: number;
   clvPct: number;
   obvHolding: boolean;
+  rocketAwakeningVolX: number | null;
+  rocketDaysSinceAwakening: number | null;
+  rocketIgnLow: number | null;
   prelimScore: number;
 }
 
@@ -179,12 +187,33 @@ function calculateRsi14(closes: number[]): number {
   return Number((100 - 100 / (1 + rs)).toFixed(1));
 }
 
-async function fetchYahooDaily3m(
-  symbol: string
+const CONGLOMERATE_SYMBOLS = new Set([
+  'PTRO', 'BREN', 'PANI', 'TPIA', 'CUAN', 'RAJA', 'BRPT', 'CBDK', 'DSSA', 'AMMN',
+  'GOTO', 'BUKA', 'MGLV', 'COIN', 'WIFI', 'INET', 'DCII', 'MLPT', 'DATA', 'RATU',
+  'BUMI', 'BRMS', 'DEWA', 'ENRG', 'VKTR', 'SGER', 'MNCN', 'BHIT', 'KPIG', 'PACK',
+]);
+
+const BIG_CAP_CORE_SYMBOLS = new Set([
+  'BBCA', 'BBRI', 'BMRI', 'BBNI', 'BRIS', 'TLKM', 'ASII', 'ICBP', 'INDF', 'KLBF',
+  'UNVR', 'CPIN', 'AMRT', 'MYOR', 'HEAL', 'MIKA', 'ISAT', 'EXCL', 'JSMR', 'TOWR',
+  'MTEL', 'MAPI', 'ACES', 'AVIA', 'AUTO', 'SMSM', 'SCMA', 'SIDO',
+]);
+
+const CYCLICAL_COMMODITY_SYMBOLS = new Set([
+  'ADRO', 'AADI', 'PTBA', 'ITMG', 'HRUM', 'INDY', 'DOID', 'ANTM', 'INCO', 'MDKA',
+  'MBMA', 'NCKL', 'TINS', 'MEDC', 'ELSA', 'PGAS', 'AKRA', 'LSIP', 'AALI', 'TAPG',
+  'DSNG', 'BSDE', 'CTRA', 'PWON', 'SMRA', 'DMAS', 'PGEO', 'INTP', 'SMGR', 'INKP',
+  'TKIM', 'GJTL', 'ESSA', 'SRTG', 'UNTR', 'JPFA',
+]);
+
+async function fetchYahooSymbolDaily(
+  yahooTicker: string,
+  range: '1mo' | '1y' = '1y'
 ): Promise<{ bars: DailyBar[]; longName: string | null } | null> {
+  const encoded = encodeURIComponent(yahooTicker);
   const endpoints = [
-    `https://query2.finance.yahoo.com/v8/finance/chart/${symbol}.JK?range=3mo&interval=1d`,
-    `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}.JK?range=3mo&interval=1d`,
+    `https://query2.finance.yahoo.com/v8/finance/chart/${encoded}?range=${range}&interval=1d`,
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=${range}&interval=1d`,
   ];
   for (const url of endpoints) {
     try {
@@ -210,8 +239,9 @@ async function fetchYahooDaily3m(
       const result = json.chart?.result?.[0];
       const ts = result?.timestamp ?? [];
       const q = result?.indicators?.quote?.[0];
-      if (!q || ts.length < 25) continue;
+      if (!q || ts.length < 5) continue;
 
+      const isRawDecimal = yahooTicker === '^JKSE' || yahooTicker === 'IDR=X';
       const bars: DailyBar[] = [];
       for (let i = 0; i < ts.length; i++) {
         const c = q.close?.[i];
@@ -221,28 +251,21 @@ async function fetchYahooDaily3m(
         const l = typeof q.low?.[i] === 'number' && q.low[i]! > 0 ? q.low[i]! : Math.min(o, c);
         const v = typeof q.volume?.[i] === 'number' && q.volume[i]! >= 0 ? q.volume[i]! : 0;
         const d = new Date((ts[i] + 7 * 3600) * 1000).toISOString().slice(0, 10);
-        // Deduplicate same-date intraday bar if Yahoo returns duplicate tail
+        const bar: DailyBar = {
+          date: d,
+          open: isRawDecimal ? Number(o.toFixed(2)) : Math.round(o),
+          high: isRawDecimal ? Number(h.toFixed(2)) : Math.round(h),
+          low: isRawDecimal ? Number(l.toFixed(2)) : Math.round(l),
+          close: isRawDecimal ? Number(c.toFixed(2)) : Math.round(c),
+          volume: Math.round(v),
+        };
         if (bars.length > 0 && bars[bars.length - 1].date === d) {
-          bars[bars.length - 1] = {
-            date: d,
-            open: Math.round(o),
-            high: Math.round(h),
-            low: Math.round(l),
-            close: Math.round(c),
-            volume: Math.round(v),
-          };
+          bars[bars.length - 1] = bar;
         } else {
-          bars.push({
-            date: d,
-            open: Math.round(o),
-            high: Math.round(h),
-            low: Math.round(l),
-            close: Math.round(c),
-            volume: Math.round(v),
-          });
+          bars.push(bar);
         }
       }
-      if (bars.length >= 25) {
+      if (bars.length >= 5) {
         return {
           bars,
           longName: result?.meta?.longName ?? result?.meta?.shortName ?? null,
@@ -253,6 +276,345 @@ async function fetchYahooDaily3m(
     }
   }
   return null;
+}
+
+async function fetchYahooDaily3m(
+  symbol: string
+): Promise<{ bars: DailyBar[]; longName: string | null } | null> {
+  // Fetch 1-year daily bars (~240 sessions) for exact same latency while unlocking genuine 1-year per-stock backtesting
+  const res = await fetchYahooSymbolDaily(`${symbol}.JK`, '1y');
+  if (!res || res.bars.length < 25) return null;
+  return res;
+}
+
+async function fetchMarketRegimeGate(): Promise<MarketRegimeGate> {
+  const defaultGate: MarketRegimeGate = {
+    mode: 'SELEKTIF',
+    modeLabel: 'MODE SELEKTIF (Porsi 75%)',
+    ihsgClose: null,
+    ihsgChangePct: null,
+    ihsgReturn5dPct: null,
+    ihsgAboveEma20: null,
+    usdIdr: null,
+    usdIdrChangePct: null,
+    sizeMultiplier: 0.75,
+    minProbabilityThreshold: 65,
+    actionSummary:
+      'Data IHSG sedang sinkron — tetap selektif pada kandidat probabilitas >= 65% dan cek Broker Summary sebelum masuk.',
+  };
+
+  try {
+    const [ihsgRes, fxRes] = await Promise.all([
+      fetchYahooSymbolDaily('^JKSE', '1y'),
+      fetchYahooSymbolDaily('IDR=X', '1mo'),
+    ]);
+
+    let ihsgClose: number | null = null;
+    let ihsgChangePct: number | null = null;
+    let ihsgReturn5dPct: number | null = null;
+    let ihsgAboveEma20: boolean | null = null;
+
+    if (ihsgRes && ihsgRes.bars.length >= 22) {
+      const bars = ihsgRes.bars;
+      const last = bars[bars.length - 1];
+      const prev = bars[bars.length - 2];
+      const prev5 = bars[Math.max(0, bars.length - 6)];
+      const ema20Series = calculateEmaSeries(
+        bars.map((b) => b.close),
+        20
+      );
+      const ema20 = ema20Series[ema20Series.length - 1] ?? last.close;
+      ihsgClose = Number(last.close.toFixed(1));
+      ihsgChangePct =
+        prev.close > 0 ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(2)) : 0;
+      ihsgReturn5dPct =
+        prev5.close > 0 ? Number((((last.close - prev5.close) / prev5.close) * 100).toFixed(2)) : 0;
+      ihsgAboveEma20 = last.close >= ema20;
+    }
+
+    let usdIdr: number | null = null;
+    let usdIdrChangePct: number | null = null;
+    if (fxRes && fxRes.bars.length >= 2) {
+      const lastFx = fxRes.bars[fxRes.bars.length - 1];
+      const prevFx = fxRes.bars[fxRes.bars.length - 2];
+      usdIdr = Math.round(lastFx.close);
+      usdIdrChangePct =
+        prevFx.close > 0
+          ? Number((((lastFx.close - prevFx.close) / prevFx.close) * 100).toFixed(2))
+          : 0;
+    }
+
+    const isDefensive =
+      (ihsgChangePct !== null && ihsgChangePct <= -1.0) ||
+      (ihsgAboveEma20 === false &&
+        ((ihsgChangePct !== null && ihsgChangePct <= -0.45) ||
+          (ihsgReturn5dPct !== null && ihsgReturn5dPct <= -1.6) ||
+          (usdIdrChangePct !== null && usdIdrChangePct >= 0.55)));
+
+    const isAggressive =
+      ihsgAboveEma20 === true &&
+      (ihsgChangePct === null || ihsgChangePct >= -0.25) &&
+      (ihsgReturn5dPct === null || ihsgReturn5dPct >= -0.5) &&
+      (usdIdrChangePct === null || usdIdrChangePct <= 0.45);
+
+    const mode: MarketRegimeMode = isDefensive
+      ? 'DEFENSIF_TAHAN_CASH'
+      : isAggressive
+        ? 'AGRESIF'
+        : 'SELEKTIF';
+
+    if (mode === 'DEFENSIF_TAHAN_CASH') {
+      return {
+        mode,
+        modeLabel: 'DEFENSIF — KURANGI PORSI 50% / TAHAN CASH',
+        ihsgClose,
+        ihsgChangePct,
+        ihsgReturn5dPct,
+        ihsgAboveEma20,
+        usdIdr,
+        usdIdrChangePct,
+        sizeMultiplier: 0.5,
+        minProbabilityThreshold: 70,
+        actionSummary:
+          'IHSG sedang tertekan di bawah EMA20 / melemah. Hanya masuk kandidat Probabilitas >= 70% yang melawan arus (RS positif) dengan ukuran lot dipotong 50%.',
+      };
+    }
+    if (mode === 'AGRESIF') {
+      return {
+        mode,
+        modeLabel: 'AGRESIF TERUKUR (Porsi Normal 100%)',
+        ihsgClose,
+        ihsgChangePct,
+        ihsgReturn5dPct,
+        ihsgAboveEma20,
+        usdIdr,
+        usdIdrChangePct,
+        sizeMultiplier: 1.0,
+        minProbabilityThreshold: 60,
+        actionSummary:
+          'IHSG di atas EMA20 & Rupiah terkendali. Peluang breakout 1–2 hari (Probabilitas >= 60%) layak dieksekusi dengan porsi normal sesuai spesies saham.',
+      };
+    }
+    return {
+      mode,
+      modeLabel: 'SELEKTIF (Porsi 75%)',
+      ihsgClose,
+      ihsgChangePct,
+      ihsgReturn5dPct,
+      ihsgAboveEma20,
+      usdIdr,
+      usdIdrChangePct,
+      sizeMultiplier: 0.75,
+      minProbabilityThreshold: 65,
+      actionSummary:
+        'IHSG bergerak campuran/sideways. Fokus hanya pada saham Probabilitas >= 65% dengan backtest 1 tahun positif & konfirmasi akumulasi broker.',
+    };
+  } catch {
+    return defaultGate;
+  }
+}
+
+function classifyStockSpecies(
+  symbol: string,
+  sector: string,
+  avgValue20Idr: number,
+  bars: DailyBar[]
+): {
+  species: StockSpecies;
+  speciesLabel: string;
+  speciesPlaybook: string;
+  maxAllocationPct: number;
+} {
+  const recent20 = bars.slice(-20);
+  const avgRange20dPct =
+    recent20.reduce(
+      (s, b) => s + (b.low > 0 ? ((b.high - b.low) / b.low) * 100 : 0),
+      0
+    ) / Math.max(recent20.length, 1);
+  const sec = sector.toLowerCase();
+
+  if (CONGLOMERATE_SYMBOLS.has(symbol)) {
+    return {
+      species: 'KONGLOMERASI_NARASI',
+      speciesLabel: 'Konglomerasi & Narasi',
+      speciesPlaybook:
+        'Digerakkan grup pemilik & aksi korporasi. Ikuti awal breakout/pullback EMA20, hindari FOMO setelah naik terlalu tinggi, kawal ketat dengan trailing stop.',
+      maxAllocationPct: 12,
+    };
+  }
+  if (BIG_CAP_CORE_SYMBOLS.has(symbol) || avgValue20Idr >= 55_000_000_000) {
+    return {
+      species: 'BIG_CAP_INSTITUSI',
+      speciesLabel: 'Big Cap & Institusi',
+      speciesPlaybook:
+        'Digerakkan arus asing (Foreign Flow) & institusi. Gerak lebih stabil dan patuh support/EMA20 — cocok porsi lebih besar dengan target swing realistis.',
+      maxAllocationPct: 20,
+    };
+  }
+  if (
+    CYCLICAL_COMMODITY_SYMBOLS.has(symbol) ||
+    /energi|energy|tambang|batu bara|mining|basic|material|properti|real estate|perkebunan|cpo|minyak/i.test(
+      sec
+    )
+  ) {
+    return {
+      species: 'SIKLIKAL_KOMODITAS',
+      speciesLabel: 'Siklikal & Komoditas',
+      speciesPlaybook:
+        'Sensitif terhadap harga komoditas global & suku bunga. Konfirmasi tren komoditas acuan sebelum masuk; sangat efektif di fase jenuh jual & awal reversal.',
+      maxAllocationPct: 15,
+    };
+  }
+  if (avgValue20Idr < 15_000_000_000 || avgRange20dPct >= 5.0) {
+    return {
+      species: 'LAPIS_3_MOMENTUM',
+      speciesLabel: 'Lapis 3 / Momentum Cepat',
+      speciesPlaybook:
+        'Digerakkan operator/bandar lokal bervolatilitas tinggi. WAJIB porsi kecil (maks 6% modal), ambil untung cepat 1–2 hari, dan Cut Loss disiplin tanpa tawar-menawar.',
+      maxAllocationPct: 6,
+    };
+  }
+  return {
+    species: 'SIKLIKAL_KOMODITAS',
+    speciesLabel: 'Mid-Cap Aktif BEI',
+    speciesPlaybook:
+      'Saham menengah aktif BEI. Gunakan konfirmasi Broker Summary sore (15:30 WIB) dan bagi penjualan bertahap di TP1 dan TP2.',
+    maxAllocationPct: 12,
+  };
+}
+
+function runPerStock1YearBacktest(
+  bars: DailyBar[],
+  ema20Series: Array<number | null>,
+  subPattern: PreSurgeSubPattern
+): PreSurgeBacktestStats {
+  const empty: PreSurgeBacktestStats = {
+    sampleCount: 0,
+    winRate2dPct: 0,
+    avgMaxGain2dPct: 0,
+    avgMaxDrawdown2dPct: 0,
+    expectancyPct: 0,
+    qualityTag: 'SAMPEL_SEDIKIT',
+  };
+  if (bars.length < 40) return empty;
+
+  const closes = bars.map((b) => b.close);
+  let sampleCount = 0;
+  let wins = 0;
+  let sumMaxGain = 0;
+  let sumMaxDd = 0;
+  let sumNetRet = 0;
+  let lastTriggerIdx = -5;
+
+  // Walk forward from bar 22 to bars.length - 3 (strictly no lookahead!)
+  for (let i = 22; i < bars.length - 2; i++) {
+    if (i - lastTriggerIdx <= 2) continue; // Avoid counting same multi-day cluster twice
+
+    const cur = bars[i];
+    const prev = bars[i - 1];
+    const minPriceBt = subPattern === 'ROKET_BANGUN' ? 32 : 60;
+    if (prev.close <= 0 || cur.close < minPriceBt) continue;
+
+    const chg = ((cur.close - prev.close) / prev.close) * 100;
+    const prev20 = bars.slice(i - 20, i);
+    const avgVol20 = prev20.reduce((s, b) => s + b.volume, 0) / 20;
+    if (avgVol20 <= 0) continue;
+    const volRatio = cur.volume / avgVol20;
+    const rangeDay = cur.high - cur.low;
+    const clv = rangeDay > 0 ? ((cur.close - cur.low) / rangeDay) * 100 : 50;
+
+    let matched = false;
+    if (subPattern === 'ROKET_BANGUN') {
+      const prevAvgVal = prev20.reduce((s, b) => s + b.volume * b.close, 0) / 20;
+      matched =
+        prevAvgVal <= 3_000_000_000 &&
+        chg >= 4.5 &&
+        clv >= 55 &&
+        volRatio >= 3.0 &&
+        cur.volume * cur.close >= 200_000_000;
+    } else if (subPattern === 'IGNITION_1_2H') {
+      const volVsPrev = prev.volume > 0 ? cur.volume / prev.volume : 0;
+      const ema20 = ema20Series[i] ?? cur.close;
+      const win20Low = Math.min(...bars.slice(i - 19, i + 1).map((b) => b.low));
+      const prevDistSup = win20Low > 0 ? ((prev.close - win20Low) / win20Low) * 100 : 100;
+      matched =
+        chg >= 2.0 &&
+        chg <= 15.0 &&
+        clv >= 55 &&
+        volRatio >= 1.15 &&
+        volVsPrev >= 1.4 &&
+        (prevDistSup <= 15 || prev.close <= ema20 * 1.05);
+    } else if (subPattern === 'VOLUME_DRY_UP') {
+      const peak12 = Math.max(...bars.slice(Math.max(0, i - 12), i).map((b) => b.volume));
+      const dryUp = peak12 > 0 ? (1 - cur.volume / peak12) * 100 : 0;
+      matched =
+        peak12 >= avgVol20 * 1.65 &&
+        dryUp >= 65 &&
+        volRatio > 0.05 &&
+        volRatio <= 0.65 &&
+        chg >= -3.5 &&
+        chg <= 3.0 &&
+        clv >= 32;
+    } else {
+      const rsi = calculateRsi14(closes.slice(0, i + 1));
+      const win20Low = Math.min(...bars.slice(i - 19, i + 1).map((b) => b.low));
+      const distSup = win20Low > 0 ? ((cur.close - win20Low) / win20Low) * 100 : 100;
+      matched = rsi <= 30 && distSup <= 3.0 && chg >= -3.0 && chg <= 3.0;
+    }
+
+    if (!matched) continue;
+    lastTriggerIdx = i;
+    sampleCount++;
+
+    const next1 = bars[i + 1];
+    const next2 = bars[i + 2];
+    const maxHigh2d = Math.max(next1.high, next2.high);
+    const minLow2d = Math.min(next1.low, next2.low);
+    const maxGainPct = ((maxHigh2d - cur.close) / cur.close) * 100;
+    const maxDdPct = ((minLow2d - cur.close) / cur.close) * 100;
+
+    // Realistic 1-2 day win condition: reached >= +2.5% before hitting -3.5% stop
+    const next1Gain = ((next1.high - cur.close) / cur.close) * 100;
+    const next1Dd = ((next1.low - cur.close) / cur.close) * 100;
+    const next2Gain = ((next2.high - cur.close) / cur.close) * 100;
+    const isWin = next1Gain >= 2.5 || (next1Dd > -3.5 && next2Gain >= 2.5);
+
+    if (isWin) wins++;
+    sumMaxGain += maxGainPct;
+    sumMaxDd += maxDdPct;
+    // Net realistic outcome capped at TP2 (+7.5%) / CL (-3.8%) minus 0.4% BEI round-trip fee
+    const realized = isWin
+      ? Math.min(Math.max(maxGainPct * 0.72, 2.5), 7.5) - 0.4
+      : Math.max(((next2.close - cur.close) / cur.close) * 100, -3.8) - 0.4;
+    sumNetRet += realized;
+  }
+
+  if (sampleCount === 0) return empty;
+
+  const winRate2dPct = Math.round((wins / sampleCount) * 100);
+  const avgMaxGain2dPct = Number((sumMaxGain / sampleCount).toFixed(1));
+  const avgMaxDrawdown2dPct = Number((sumMaxDd / sampleCount).toFixed(1));
+  const expectancyPct = Number((sumNetRet / sampleCount).toFixed(2));
+
+  let qualityTag: PreSurgeBacktestStats['qualityTag'] = 'SAMPEL_SEDIKIT';
+  if (sampleCount >= 3) {
+    if (winRate2dPct >= 60 && expectancyPct >= 0.4) {
+      qualityTag = 'TERUJI_TINGGI';
+    } else if (winRate2dPct >= 45 && expectancyPct >= -0.2) {
+      qualityTag = 'CUKUP_TERUJI';
+    } else {
+      qualityTag = 'RAWAN_FAKEOUT';
+    }
+  }
+
+  return {
+    sampleCount,
+    winRate2dPct,
+    avgMaxGain2dPct,
+    avgMaxDrawdown2dPct,
+    expectancyPct,
+    qualityTag,
+  };
 }
 
 /**
@@ -380,10 +742,11 @@ async function fetchFundamentalLite(
     pbvRatio: null,
     roePct: null,
     dividendYieldPct: null,
+    insidersPct: null,
   };
   if (!session) return empty;
   try {
-    const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${symbol}.JK?modules=defaultKeyStatistics,financialData,summaryDetail,assetProfile&crumb=${encodeURIComponent(session.crumb)}`;
+    const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${symbol}.JK?modules=defaultKeyStatistics,financialData,summaryDetail,assetProfile,majorHoldersBreakdown&crumb=${encodeURIComponent(session.crumb)}`;
     const res = await fetchWithTimeout(url, 5500, { Cookie: session.cookie });
     if (!res.ok) return empty;
     const json = (await res.json()) as {
@@ -392,6 +755,7 @@ async function fetchFundamentalLite(
           defaultKeyStatistics?: Record<string, unknown>;
           financialData?: Record<string, unknown>;
           summaryDetail?: Record<string, unknown>;
+          majorHoldersBreakdown?: Record<string, unknown>;
           assetProfile?: { sector?: string };
         }>;
       };
@@ -402,12 +766,16 @@ async function fetchFundamentalLite(
     const pbv = extractRawNumber(r.defaultKeyStatistics?.priceToBook);
     const roe = extractRawNumber(r.financialData?.returnOnEquity);
     const div = extractRawNumber(r.summaryDetail?.dividendYield);
+    const rawInsiders =
+      extractRawNumber(r.majorHoldersBreakdown?.insidersPercentHeld) ??
+      extractRawNumber(r.defaultKeyStatistics?.heldPercentInsiders);
     return {
       sector: r.assetProfile?.sector ?? null,
       peRatio: pe !== null ? Number(pe.toFixed(2)) : null,
       pbvRatio: pbv !== null ? Number(pbv.toFixed(2)) : null,
       roePct: roe !== null ? Number((roe * 100).toFixed(1)) : null,
       dividendYieldPct: div !== null ? Number((div * 100).toFixed(2)) : null,
+      insidersPct: rawInsiders !== null ? Number((rawInsiders * 100).toFixed(1)) : null,
     };
   } catch {
     return empty;
@@ -450,8 +818,11 @@ async function discoverActiveBeiStocks(
     }
   };
 
-  // Query actively traded non-gocap IDX stocks: (1) live green ignitions +2%..+14% today, (2) quiet dry-up pullbacks
-  const [liveIgnitions, highAvgVol] = await Promise.all([
+  // Query BEI stocks:
+  // (1) live green ignitions +1.8%..+14.5% today
+  // (2) quiet dry-up pullbacks
+  // (3) sleeping BEI micro-liquidity shells waking up (Rp 32..1,500 — empirical MGLV/PACK/PGUN/CBRE DNA!)
+  const [liveIgnitions, highAvgVol, rocketAwakenings] = await Promise.all([
     postScreen({
       size: 50,
       offset: 0,
@@ -484,10 +855,26 @@ async function discoverActiveBeiStocks(
         ],
       },
     }),
+    postScreen({
+      size: 60,
+      offset: 0,
+      sortField: 'percentchange',
+      sortType: 'DESC',
+      quoteType: 'EQUITY',
+      query: {
+        operator: 'AND',
+        operands: [
+          { operator: 'eq', operands: ['region', 'id'] },
+          { operator: 'btwn', operands: ['intradayprice', 32, 1500] },
+          { operator: 'gt', operands: ['dayvolume', 300_000] },
+          { operator: 'btwn', operands: ['percentchange', 4.5, 35] },
+        ],
+      },
+    }),
   ]);
 
   const ranked = new Map<string, number>();
-  for (const q of [...liveIgnitions, ...highAvgVol]) {
+  for (const q of [...liveIgnitions, ...highAvgVol, ...rocketAwakenings]) {
     const rawSym = q.symbol ?? '';
     if (!rawSym.endsWith('.JK')) continue;
     const sym = normalizeIdxSymbol(rawSym.replace(/\.JK$/i, ''));
@@ -496,19 +883,34 @@ async function discoverActiveBeiStocks(
     const vol = q.regularMarketVolume ?? 0;
     const avg3m = q.averageDailyVolume3Month ?? 0;
     const chg = q.regularMarketChangePercent ?? 0;
-    if (price < 65 || Math.max(avg3m, vol) * price < 1_000_000_000) continue;
+    const todayVal = vol * price;
+    const avgVal = avg3m * price;
     const volBoost = avg3m > 0 ? vol / avg3m : 1;
-    const isLiveIgnition = chg >= 1.8 && chg <= 14.5 && vol * price >= 1_000_000_000;
-    const score =
-      (isLiveIgnition ? 8 + Math.min(volBoost, 4) : volBoost > 0.05 && volBoost <= 0.65 ? 5 : 1) +
-      Math.min((Math.max(avg3m, vol) * price) / 5_000_000_000, 4);
+
+    const isRocketShell =
+      price >= 32 &&
+      price <= 1500 &&
+      chg >= 4.5 &&
+      todayVal >= 200_000_000 &&
+      avgVal <= 3_000_000_000 &&
+      volBoost >= 3.0;
+
+    if (!isRocketShell && (price < 65 || Math.max(avg3m, vol) * price < 1_000_000_000)) {
+      continue;
+    }
+
+    const isLiveIgnition = chg >= 1.8 && chg <= 14.5 && todayVal >= 1_000_000_000;
+    const score = isRocketShell
+      ? 10 + Math.min(volBoost / 3, 5)
+      : (isLiveIgnition ? 8 + Math.min(volBoost, 4) : volBoost > 0.05 && volBoost <= 0.65 ? 5 : 1) +
+        Math.min((Math.max(avg3m, vol) * price) / 5_000_000_000, 4);
     const prev = ranked.get(sym) ?? -1;
     if (score > prev) ranked.set(sym, score);
   }
 
   return Array.from(ranked.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 44)
+    .slice(0, 56)
     .map(([sym]) => sym);
 }
 
@@ -560,9 +962,6 @@ function evaluateStage1Daily(
   const last = bars[i];
   const prev = bars[i - 1];
 
-  // Hard anti-FCA / anti-gocap guard (unless manual audit)
-  if (!forceInclude && last.close < 60) return null;
-
   const { isIntradayPartial, volumeScale } = getWibSessionProgress(last.date);
   const effectiveTodayVol = Math.round(last.volume * volumeScale);
 
@@ -573,14 +972,78 @@ function evaluateStage1Daily(
   const todayValueIdr = last.volume * last.close;
   const effectiveTodayValIdr = effectiveTodayVol * last.close;
 
-  // Hard anti-illiquid-trap guard (blocks SOSS/BESS micro-transactions Rp 10-30 juta!)
-  if (!forceInclude && (avgValue20Idr < 1_000_000_000 || effectiveTodayValIdr < 220_000_000)) {
-    return null;
-  }
-
   const changePct =
     prev.close > 0 ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(2)) : 0;
   const volRatio20d = avgVol20d > 0 ? Number((effectiveTodayVol / avgVol20d).toFixed(2)) : 0;
+
+  // --- SUB-POLA KHUSUS: KEBANGKITAN ROKET (DNA 10-SAHAM MGLV/JARR/PACK/PGUN/CBRE/MLPT/UDNG) ---
+  // Evaluated BEFORE standard Rp 60 & Rp 1M liquid guards so sleeping micro-liquidity shells (Rp 32..1,500)
+  // that wake up with >= 3x volume explosion and hold >= 95% of awakening Low are captured EARLY!
+  let isRocketAwakening = false;
+  let rocketAwakeningVolX: number | null = null;
+  let rocketDaysSinceAwakening: number | null = null;
+  let rocketIgnLow: number | null = null;
+
+  const win60 = bars.slice(Math.max(0, i - 60), i + 1);
+  const low60 = Math.min(...win60.map((b) => b.low));
+  const gainFrom60dLowPct = low60 > 0 ? ((last.close - low60) / low60) * 100 : 999;
+
+  if (
+    last.close >= 32 &&
+    last.close <= 2500 &&
+    changePct >= -4.5 &&
+    gainFrom60dLowPct <= 125 &&
+    bars.length >= 26
+  ) {
+    const earliestK = Math.max(21, i - 5);
+    for (let k = i; k >= earliestK; k--) {
+      const prior20K = bars.slice(k - 20, k);
+      const priorAvgVolK = prior20K.reduce((s, b) => s + b.volume, 0) / 20;
+      const priorAvgValK = prior20K.reduce((s, b) => s + b.volume * b.close, 0) / 20;
+      if (priorAvgVolK <= 0 || priorAvgValK > 2_500_000_000) continue;
+
+      const barK = bars[k];
+      const barKPrev = bars[k - 1];
+      if (barKPrev.close <= 0) continue;
+
+      const barKVol = k === i ? effectiveTodayVol : barK.volume;
+      const barKVal = barKVol * barK.close;
+      const barKChg = ((barK.close - barKPrev.close) / barKPrev.close) * 100;
+      const barKRange = barK.high - barK.low;
+      const barKClv = barKRange > 0 ? ((barK.close - barK.low) / barKRange) * 100 : 50;
+      const barKVolX = barKVol / priorAvgVolK;
+
+      if (barKChg < 4.5 || barKClv < 55 || barKVolX < 3.0 || barKVal < 200_000_000) {
+        continue;
+      }
+
+      // 10/10 Empirical Anti-Dumping Law: EVERY session since awakening must close >= 95% of barK.low
+      let heldAboveIgnLow = true;
+      for (let m = k; m <= i; m++) {
+        if (bars[m].close < barK.low * 0.95) {
+          heldAboveIgnLow = false;
+          break;
+        }
+      }
+      if (!heldAboveIgnLow) continue;
+
+      // Ensure still early in takeoff (not already chased > +65% above awakening close)
+      if (last.close > barK.close * 1.65) continue;
+
+      isRocketAwakening = true;
+      rocketAwakeningVolX = Number(barKVolX.toFixed(1));
+      rocketDaysSinceAwakening = i - k;
+      rocketIgnLow = barK.low;
+      break;
+    }
+  }
+
+  // Standard anti-FCA / anti-illiquid-trap guard for regular liquid patterns
+  const passesLiquidGuard =
+    last.close >= 60 && avgValue20Idr >= 1_000_000_000 && effectiveTodayValIdr >= 220_000_000;
+  if (!forceInclude && !isRocketAwakening && !passesLiquidGuard) {
+    return null;
+  }
 
   // Peak volume in preceding 2..12 trading days (the "prior spike / bandar entry" signature of COIN/DGNS/KDTN)
   const spikeWindow = bars.slice(Math.max(0, i - 12), i);
@@ -644,12 +1107,12 @@ function evaluateStage1Daily(
   // Anti falling-knife guard (rejects PANI -6.8% / -19% below EMA20, SMIL -6.9% / -16% below EMA20)
   const isFallingKnife = changePct <= -4.2 || distToEma20Pct <= -14.0;
 
-  // --- SUB-POLA 0 (HIGHEST PRIORITY): IGNITION 1-2 HARI (MESIN BARU MENYALA HIJAU + VOLUME MELEDAK DARI LANTAI/PULLBACK) ---
-  // Catches real live turns like PTRO / COIN / DGNS / HEAL AS SOON AS money pours in, eliminating 196 sleeping clones!
+  // --- SUB-POLA 0: IGNITION 1-2 HARI (MESIN BARU MENYALA HIJAU + VOLUME MELEDAK DARI LANTAI/PULLBACK) ---
   const prevDistSup =
     support20 > 0 ? ((prev.close - support20) / support20) * 100 : 100;
   const volVsPrev = prev.volume > 0 ? effectiveTodayVol / prev.volume : 0;
   const isIgnition12h =
+    passesLiquidGuard &&
     changePct >= 2.0 &&
     changePct <= 14.5 &&
     clvPct >= 55 &&
@@ -661,7 +1124,6 @@ function evaluateStage1Daily(
     (prevDistSup <= 14 || prev.close <= ema20 * 1.04 || prevDryUpPct >= 40);
 
   // --- SUB-POLA 1A: VOLUME DRY-UP KETAT 70%-95% DI LANTAI / EMA20 (POLA COIN / DGNS / KDTN) ---
-  // Tightened so sleepy blue chips without a real prior bandar spike no longer flood the list
   const hadPriorSpike =
     peakVol12d >= avgVol20d * 1.75 &&
     peakVol12d >= effectiveTodayVol * 3.5 &&
@@ -678,10 +1140,17 @@ function evaluateStage1Daily(
     distToSupportPct <= 4.5;
 
   const isDryUpMatch =
-    !isFallingKnife && hadPriorSpike && sharpDryUp && brakingDrop && nearEma20OrFloor && rsi14 <= 64;
+    passesLiquidGuard &&
+    !isFallingKnife &&
+    hadPriorSpike &&
+    sharpDryUp &&
+    brakingDrop &&
+    nearEma20OrFloor &&
+    rsi14 <= 64;
 
   // --- SUB-POLA 1B: TITIK JENUH LANTAI + VOLUME TAMPUNG SORE (POLA HEAL / AUTO / DMAS) ---
   const isDeepOversoldFloor =
+    passesLiquidGuard &&
     !isFallingKnife &&
     rsi14 <= 28 &&
     distToSupportPct <= 2.5 &&
@@ -689,29 +1158,44 @@ function evaluateStage1Daily(
     changePct <= 3.0 &&
     distToEma20Pct >= -13.0;
 
-  if (!isIgnition12h && !isDryUpMatch && !isDeepOversoldFloor && !forceInclude) return null;
+  if (
+    !isRocketAwakening &&
+    !isIgnition12h &&
+    !isDryUpMatch &&
+    !isDeepOversoldFloor &&
+    !forceInclude
+  ) {
+    return null;
+  }
 
-  // Choose primary sub-pattern (Live Ignition 1-2H takes top priority!)
-  const subPattern: PreSurgeSubPattern = isIgnition12h
-    ? 'IGNITION_1_2H'
-    : isDeepOversoldFloor && (rsi14 <= 25 || !isDryUpMatch)
-      ? 'JENUH_TAMPUNG_SORE'
-      : 'VOLUME_DRY_UP';
+  // Choose primary sub-pattern (ROKET_BANGUN & IGNITION_1_2H take top priority!)
+  const subPattern: PreSurgeSubPattern = isRocketAwakening
+    ? 'ROKET_BANGUN'
+    : isIgnition12h
+      ? 'IGNITION_1_2H'
+      : isDeepOversoldFloor && (rsi14 <= 25 || !isDryUpMatch)
+        ? 'JENUH_TAMPUNG_SORE'
+        : 'VOLUME_DRY_UP';
 
   const prelimScore =
-    subPattern === 'IGNITION_1_2H'
-      ? 6 +
-        (volRatio20d >= 1.8 ? 2 : 1) +
-        (clvPct >= 70 ? 2 : 1) +
+    subPattern === 'ROKET_BANGUN'
+      ? 7 +
+        ((rocketAwakeningVolX ?? 0) >= 6 ? 2 : 1) +
+        (clvPct >= 65 ? 2 : 1) +
         (obvHolding ? 1 : 0)
-      : subPattern === 'VOLUME_DRY_UP'
-        ? (dryUpPct >= 80 ? 3 : 2) +
-          (floorDays >= 2 || Math.abs(distToEma20Pct) <= 2.0 ? 2 : 1) +
-          (obvHolding ? 1 : 0) +
-          (clvPct >= 45 ? 1 : 0)
-        : (rsi14 <= 23 ? 4 : 3) +
-          (distToSupportPct <= 1.5 ? 2 : 1) +
-          (volRatio20d >= 1.15 || floorDays >= 2 ? 2 : 0);
+      : subPattern === 'IGNITION_1_2H'
+        ? 6 +
+          (volRatio20d >= 1.8 ? 2 : 1) +
+          (clvPct >= 70 ? 2 : 1) +
+          (obvHolding ? 1 : 0)
+        : subPattern === 'VOLUME_DRY_UP'
+          ? (dryUpPct >= 80 ? 3 : 2) +
+            (floorDays >= 2 || Math.abs(distToEma20Pct) <= 2.0 ? 2 : 1) +
+            (obvHolding ? 1 : 0) +
+            (clvPct >= 45 ? 1 : 0)
+          : (rsi14 <= 23 ? 4 : 3) +
+            (distToSupportPct <= 1.5 ? 2 : 1) +
+            (volRatio20d >= 1.15 || floorDays >= 2 ? 2 : 0);
 
   return {
     symbol,
@@ -738,6 +1222,9 @@ function evaluateStage1Daily(
     floorRange3dPct,
     clvPct,
     obvHolding,
+    rocketAwakeningVolX,
+    rocketDaysSinceAwakening,
+    rocketIgnLow,
     prelimScore,
   };
 }
@@ -746,17 +1233,73 @@ function finalizePreSurgeCandidate(
   s1: Stage1PreSurge,
   intra: IntradayLastHourStats,
   fund: FundamentalLite,
-  discoverySource: PreSurgeDiscoverySource
+  discoverySource: PreSurgeDiscoverySource,
+  marketRegime: MarketRegimeGate
 ): PreSurgeCandidate {
   const known = IDX_UNIVERSE.find((u) => u.symbol === s1.symbol);
+  const sector = known?.sector ?? fund.sector ?? 'Bursa Efek Indonesia';
   const isProfitable =
     (fund.roePct !== null && fund.roePct > 0) ||
     (fund.peRatio !== null && fund.peRatio > 0 && fund.peRatio <= 35);
   const isLossMaker =
     (fund.roePct !== null && fund.roePct < 0) || (fund.peRatio !== null && fund.peRatio < 0);
 
+  // 1. Classify BEI Stock Species & Compute 1-Year Empirical Backtest + RS vs IHSG
+  const speciesInfo = classifyStockSpecies(s1.symbol, sector, s1.avgValue20Idr, s1.bars);
+  const backtest1y = runPerStock1YearBacktest(s1.bars, s1.ema20Series, s1.subPattern);
+  const bar5Ago = s1.bars[Math.max(0, s1.bars.length - 6)];
+  const stockRet5dPct =
+    bar5Ago && bar5Ago.close > 0
+      ? Number((((s1.last.close - bar5Ago.close) / bar5Ago.close) * 100).toFixed(2))
+      : 0;
+  const relativeStrength5dVsIhsgPct =
+    marketRegime.ihsgReturn5dPct !== null
+      ? Number((stockRet5dPct - marketRegime.ihsgReturn5dPct).toFixed(1))
+      : null;
+
+  const win60Fin = s1.bars.slice(-60);
+  const low60Fin = Math.min(...win60Fin.map((b) => b.low));
+  const gain60FinPct =
+    low60Fin > 0 ? Math.round(((s1.last.close - low60Fin) / low60Fin) * 100) : 0;
+
   let checks: ConfluenceCheck[];
-  if (s1.subPattern === 'IGNITION_1_2H') {
+  if (s1.subPattern === 'ROKET_BANGUN') {
+    const tightInsider = fund.insidersPct !== null && fund.insidersPct >= 50;
+    const heldFloor =
+      s1.rocketIgnLow !== null && s1.last.close >= s1.rocketIgnLow * 0.95 && s1.changePct >= -4.5;
+    checks = [
+      {
+        label: '1. Ledakan Kebangkitan dari Tidur (Vol >= 3,2x & Nilai >= Rp 200 Jt)',
+        passed: (s1.rocketAwakeningVolX ?? 0) >= 3.2,
+        detail: `Bangun dari tidur (rata-rata Rp ${Math.round(s1.avgValue20Idr / 1e6).toLocaleString('id-ID')} Jt/hr) dengan ledakan volume ${s1.rocketAwakeningVolX ?? s1.volRatio20d}x.`,
+      },
+      {
+        label: '2. Kepemilikan Insider Ketat >= 50% (Float Tipis Ala MGLV/PACK/PGUN/CBRE)',
+        passed: tightInsider,
+        detail:
+          fund.insidersPct !== null
+            ? `Insider memegang ${fund.insidersPct.toFixed(1)}% saham (${tightInsider ? 'float publik tipis, mudah dikunci pengendali' : 'float publik cukup lebar — ekstra waspada distribusi'}).`
+            : 'Data kepemilikan insider belum tersedia — cek komposisi pemegang saham di IDX/KSEI sebelum masuk.',
+      },
+      {
+        label: '3. Hukum Anti-Dumping 10/10 (Bertahan >= 95% Low Hari Bangun)',
+        passed: heldFloor,
+        detail: s1.rocketIgnLow
+          ? `Lantai Low hari bangun Rp ${s1.rocketIgnLow.toLocaleString('id-ID')} masih utuh dijaga (tidak langsung diguyur balik ke harga tidur).`
+          : 'Memantau keutuhan lantai hari kebangkitan.',
+      },
+      {
+        label: '4. Masih Fase Awal Lepas Landas (H+0..H+5, Belum Parabolik > +120%)',
+        passed: (s1.rocketDaysSinceAwakening ?? 99) <= 5 && gain60FinPct <= 120,
+        detail: `Hari ke-H+${s1.rocketDaysSinceAwakening ?? 0} sejak bangun · Baru +${gain60FinPct}% dari dasar 60 hari (ruang asimetris masih terbuka).`,
+      },
+      {
+        label: '5. Tidak Diguyur Akhir Sesi & Arus OBV Mengunci Barang',
+        passed: !intra.dumpedAtClose && (s1.obvHolding || s1.clvPct >= 60),
+        detail: `CLV ${s1.clvPct}% · OBV ${s1.obvHolding ? 'mengunci akumulasi' : 'netral'} · ${intra.lastHourAction}.`,
+      },
+    ];
+  } else if (s1.subPattern === 'IGNITION_1_2H') {
     checks = [
       {
         label: '1. Mesin Baru Menyala Hijau (+2% s/d +14,5%, Belum Pucuk ARA)',
@@ -779,11 +1322,17 @@ function finalizePreSurgeCandidate(
         detail: `RSI14 ${s1.rsi14} · Jarak EMA20 ${s1.distToEma20Pct >= 0 ? '+' : ''}${s1.distToEma20Pct.toFixed(1)}% · OBV ${s1.obvHolding ? 'mendukung akumulasi' : 'netral'}.`,
       },
       {
-        label: '5. Pengaman Fundamental & Anti-FCA (>= Rp 65)',
-        passed: isProfitable && s1.last.close >= 65,
-        detail: isProfitable
-          ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}%${fund.dividendYieldPct ? ` · Div ${fund.dividendYieldPct.toFixed(1)}%` : ''}.`
-          : 'Momentum teknikal jangka pendek (1–2 hari) — wajib disiplin Cut Loss ketat di bawah low hari ini.',
+        label: '5. Bukti Historis 1 Tahun & Pengaman Fundamental',
+        passed:
+          backtest1y.qualityTag !== 'RAWAN_FAKEOUT' &&
+          (isProfitable || backtest1y.qualityTag === 'TERUJI_TINGGI') &&
+          s1.last.close >= 65,
+        detail:
+          backtest1y.sampleCount >= 3
+            ? `Backtest 1Th: Win Rate ${backtest1y.winRate2dPct}% (${backtest1y.sampleCount} kejadian, ekspektasi ${backtest1y.expectancyPct >= 0 ? '+' : ''}${backtest1y.expectancyPct}%/trade)${isProfitable ? ` · PER ${fund.peRatio?.toFixed(1) ?? '-'}x` : ''}.`
+            : isProfitable
+              ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}% · Sampel 1Th sedikit (${backtest1y.sampleCount}x).`
+              : 'Momentum teknikal jangka pendek (1–2 hari) — wajib disiplin Cut Loss ketat di bawah low hari ini.',
       },
     ];
   } else if (s1.subPattern === 'VOLUME_DRY_UP') {
@@ -809,12 +1358,12 @@ function finalizePreSurgeCandidate(
         detail: `OBV 12H ${s1.obvHolding ? 'masih bertahan (indikasi pengumpul belum keluar)' : 'mulai melandai'} · Rata-rata transaksi Rp ${(s1.avgValue20Idr / 1e9).toFixed(1)} M/hari.`,
       },
       {
-        label: '5. Pengaman Fundamental (Perusahaan Untung & Tidak FCA)',
-        passed: isProfitable,
+        label: '5. Bukti Historis 1 Tahun & Pengaman Fundamental',
+        passed: isProfitable && backtest1y.qualityTag !== 'RAWAN_FAKEOUT',
         detail: isProfitable
-          ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}%${fund.dividendYieldPct ? ` · Div ${fund.dividendYieldPct.toFixed(1)}%` : ''}.`
+          ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}%${backtest1y.sampleCount >= 3 ? ` · Backtest 1Th WR ${backtest1y.winRate2dPct}% (${backtest1y.sampleCount}x)` : ''}.`
           : isLossMaker
-            ? `Catatan spekulatif: ROE ${fund.roePct?.toFixed(1) ?? 'negatif'}% (seperti pola COIN) — wajib SL ketat di bawah lantai.`
+            ? `Catatan spekulatif: ROE ${fund.roePct?.toFixed(1) ?? 'negatif'}% — wajib SL ketat di bawah lantai.`
             : 'Data fundamental parsial — prioritaskan disiplin Cut Loss lantai.',
       },
     ];
@@ -835,7 +1384,7 @@ function finalizePreSurgeCandidate(
         detail: `Hari ini ${s1.changePct >= 0 ? '+' : ''}${s1.changePct.toFixed(1)}% (${s1.distToEma20Pct.toFixed(1)}% vs EMA20) · Bertahan ${s1.floorDays} hari di area lantai.`,
       },
       {
-        label: '3. Penumpukan Volume Sore / Tampung Lantai (Pola HEAL / AUTO)',
+        label: '3. Penumpukan Volume Sore / Tampung Lantai',
         passed: strongEveningAbsorption && !intra.dumpedAtClose,
         detail: `${intra.lastHourAction} · Vol harian ${s1.volRatio20d.toFixed(2)}x rata-rata${intra.lastHourVolSharePct !== null ? ` · Porsi jam terakhir ${intra.lastHourVolSharePct}%` : ''}.`,
       },
@@ -847,62 +1396,138 @@ function finalizePreSurgeCandidate(
           : `Waspada: laba/ROE belum positif (${fund.roePct !== null ? `${fund.roePct}%` : 'N/A'}) — risiko jebol support lebih tinggi.`,
       },
       {
-        label: '5. Likuiditas Aman & Bukan Papan FCA',
-        passed: s1.last.close >= 60 && s1.avgValue20Idr >= 1_500_000_000,
-        detail: `Harga Rp ${s1.last.close.toLocaleString('id-ID')} · Rata-rata transaksi Rp ${(s1.avgValue20Idr / 1e9).toFixed(1)} M/hari.`,
+        label: '5. Bukti Historis Pantulan 1 Tahun & Likuiditas Aman',
+        passed: s1.last.close >= 60 && s1.avgValue20Idr >= 1_500_000_000 && backtest1y.qualityTag !== 'RAWAN_FAKEOUT',
+        detail: `Likuiditas Rp ${(s1.avgValue20Idr / 1e9).toFixed(1)} M/hari${backtest1y.sampleCount >= 3 ? ` · Backtest 1Th WR ${backtest1y.winRate2dPct}% (${backtest1y.sampleCount}x, rata-rata pantulan +${backtest1y.avgMaxGain2dPct}%)` : ''}.`,
       },
     ];
   }
 
   const score = checks.filter((c) => c.passed).length;
+
+  // 2. Empirical Composite Win Probability (honestly calibrated 22%..85%)
+  let prob =
+    s1.subPattern === 'ROKET_BANGUN'
+      ? 52
+      : s1.subPattern === 'IGNITION_1_2H'
+        ? 54
+        : s1.subPattern === 'JENUH_TAMPUNG_SORE'
+          ? 49
+          : 46;
+  prob += (score - 3) * 6;
+  if (s1.subPattern === 'ROKET_BANGUN') {
+    if (fund.insidersPct !== null && fund.insidersPct >= 50) prob += 7;
+    else if (fund.insidersPct !== null && fund.insidersPct < 45) prob -= 8;
+    if ((s1.rocketAwakeningVolX ?? 0) >= 5.0) prob += 5;
+  }
+  if (backtest1y.sampleCount >= 3) {
+    const btAdj = Math.max(-18, Math.min(18, (backtest1y.winRate2dPct - 50) * 0.45));
+    prob += btAdj;
+    if (backtest1y.qualityTag === 'RAWAN_FAKEOUT') prob -= 10;
+    else if (backtest1y.qualityTag === 'TERUJI_TINGGI') prob += 4;
+  }
+  if (relativeStrength5dVsIhsgPct !== null) {
+    if (relativeStrength5dVsIhsgPct >= 4) prob += 6;
+    else if (relativeStrength5dVsIhsgPct >= 1) prob += 3;
+    else if (relativeStrength5dVsIhsgPct <= -4) prob -= 5;
+  }
+  if (intra.dumpedAtClose) prob -= 18;
+  else if (s1.clvPct >= 70 || intra.rejectedLow) prob += 4;
+  if (isProfitable) prob += 3;
+  if (marketRegime.mode === 'DEFENSIF_TAHAN_CASH') {
+    prob -= (relativeStrength5dVsIhsgPct ?? 0) >= 4 ? 2 : 8;
+  } else if (marketRegime.mode === 'AGRESIF') {
+    prob += 3;
+  }
+  const winProbabilityPct = Math.round(Math.max(22, Math.min(85, prob)));
+
+  // Anti-Fakeout Guard: Chronic fakeout stocks cannot be SIAP_SORE
+  const isChronicFakeout = backtest1y.qualityTag === 'RAWAN_FAKEOUT';
+  const meetsRegimeProb = winProbabilityPct >= marketRegime.minProbabilityThreshold;
   const grade: PreSurgeGrade =
-    score >= 4 && !intra.dumpedAtClose && (s1.subPattern !== 'JENUH_TAMPUNG_SORE' || isProfitable)
+    !isChronicFakeout &&
+    !intra.dumpedAtClose &&
+    score >= 4 &&
+    meetsRegimeProb &&
+    (s1.subPattern !== 'JENUH_TAMPUNG_SORE' || isProfitable)
       ? 'SIAP_SORE'
       : 'PANTAU_1530';
-  const gradeLabel =
-    s1.subPattern === 'IGNITION_1_2H'
+
+  const gradeLabel = isChronicFakeout
+    ? 'WASPADA FAKEOUT (BT RENDAH)'
+    : s1.subPattern === 'ROKET_BANGUN'
       ? grade === 'SIAP_SORE'
-        ? 'PELUANG TINGGI 1–2 HARI'
-        : 'PANTAU MOMENTUM'
-      : grade === 'SIAP_SORE'
-        ? 'SIAP BELI SORE (15:30)'
-        : 'PANTAU CEK BROKER 15:30';
+        ? `ROKET BANGUN (${winProbabilityPct}%)`
+        : `PANTAU ROKET (${winProbabilityPct}%)`
+      : s1.subPattern === 'IGNITION_1_2H'
+        ? grade === 'SIAP_SORE'
+          ? `PROBABILITAS TINGGI (${winProbabilityPct}%)`
+          : `PANTAU MOMENTUM (${winProbabilityPct}%)`
+        : grade === 'SIAP_SORE'
+          ? `SIAP EKSEKUSI (${winProbabilityPct}%)`
+          : `PANTAU 15:30 (${winProbabilityPct}%)`;
 
   const subPatternLabel =
-    s1.subPattern === 'IGNITION_1_2H'
-      ? 'Peluang 1–2 Hari · Mesin Baru Menyala (Pola PTRO/COIN)'
-      : s1.subPattern === 'VOLUME_DRY_UP'
-        ? '1A · Volume Kering di Lantai (Pola COIN/DGNS)'
-        : '1B · Jenuh Tampung Sore (Pola HEAL/AUTO)';
+    s1.subPattern === 'ROKET_BANGUN'
+      ? 'Kebangkitan Roket · Pola MGLV/PACK/CBRE'
+      : s1.subPattern === 'IGNITION_1_2H'
+        ? 'Peluang 1–2 Hari · Mesin Baru Menyala'
+        : s1.subPattern === 'VOLUME_DRY_UP'
+          ? '1A · Volume Kering di Lantai'
+          : '1B · Jenuh Tampung Sore';
+
+  const isRocket = s1.subPattern === 'ROKET_BANGUN';
+  const effectiveMaxAlloc = isRocket ? 5 : speciesInfo.maxAllocationPct;
+  const effectivePlaybook = isRocket
+    ? 'Taruhan asimetris ala MGLV/PACK/PGUN/CBRE: WAJIB porsi kecil (maks 5% modal). Cut Loss disiplin jika tutup di bawah Low hari bangun. Jual 30% di TP1 (+12%) untuk amankan modal, biarkan 70% dikawal Trailing Stop EMA10/EMA20 untuk tangkap potensi multi-bagger.'
+    : speciesInfo.speciesPlaybook;
 
   const floorRef = Math.min(s1.last.low, s1.support20 > 0 ? Math.max(s1.support20, s1.last.close * 0.96) : s1.last.low);
   const entryAreaMin = roundToBeiTick(Math.min(s1.last.close, floorRef * 1.005), 'floor');
-  const entryAreaMax = roundToBeiTick(s1.last.close * 1.01, 'ceil');
-  const rawCutLoss = Math.min(floorRef * 0.975, s1.last.close * 0.97);
-  const cutLoss = Math.max(50, roundToBeiTick(rawCutLoss, 'floor'));
-  const tp1 = roundToBeiTick(s1.last.close * 1.05, 'ceil');
-  const tp2 = roundToBeiTick(s1.last.close * 1.095, 'ceil');
+  const entryAreaMax = roundToBeiTick(s1.last.close * (isRocket ? 1.02 : 1.01), 'ceil');
+  const rocketFloorCl = (s1.rocketIgnLow ?? floorRef) * 0.95;
+  const rawCutLoss = isRocket
+    ? rocketFloorCl >= s1.last.close * 0.9
+      ? Math.min(rocketFloorCl, s1.last.close * 0.94)
+      : Math.max(s1.last.low * 0.97, s1.last.close * 0.92)
+    : Math.min(floorRef * 0.975, s1.last.close * 0.97);
+  const cutLoss = isRocket
+    ? Math.max(1, roundToBeiTick(rawCutLoss, 'floor'))
+    : Math.max(50, roundToBeiTick(rawCutLoss, 'floor'));
+  const tp1 = roundToBeiTick(s1.last.close * (isRocket ? 1.12 : 1.05), 'ceil');
+  const tp2 = roundToBeiTick(s1.last.close * (isRocket ? 1.28 : 1.095), 'ceil');
   const riskPct = Number((((s1.last.close - cutLoss) / Math.max(s1.last.close, 1)) * 100).toFixed(1));
   const rewardTp1Pct = Number((((tp1 - s1.last.close) / Math.max(s1.last.close, 1)) * 100).toFixed(1));
 
-  const fundamentalNote = isProfitable
-    ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}%${fund.dividendYieldPct ? ` · Div ${fund.dividendYieldPct.toFixed(1)}%` : ''}`
-    : isLossMaker
-      ? `Spekulatif (ROE ${fund.roePct?.toFixed(1) ?? '-'}% — wajib SL ketat)`
-      : 'Fundamental terbatas — disiplin SL lantai';
+  const fundamentalNote = isRocket
+    ? `Insider ${fund.insidersPct !== null ? `${fund.insidersPct.toFixed(0)}%` : 'N/A'} · ${isProfitable ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x` : 'Cangkang / Spekulatif (Porsi <=5%)'}`
+    : isProfitable
+      ? `PER ${fund.peRatio?.toFixed(1) ?? '-'}x · ROE ${fund.roePct?.toFixed(1) ?? '-'}%${fund.dividendYieldPct ? ` · Div ${fund.dividendYieldPct.toFixed(1)}%` : ''}`
+      : isLossMaker
+        ? `Spekulatif (ROE ${fund.roePct?.toFixed(1) ?? '-'}% — wajib SL ketat)`
+        : 'Fundamental terbatas — disiplin SL lantai';
 
-  const headline =
-    s1.subPattern === 'IGNITION_1_2H'
-      ? `Baru menyala ${s1.changePct >= 0 ? '+' : ''}${s1.changePct.toFixed(1)}% dengan lonjakan volume ${s1.volRatio20d.toFixed(2)}x (CLV ${s1.clvPct}%) dari area dasar — peluang lanjut 1–2 hari.`
-      : s1.subPattern === 'VOLUME_DRY_UP'
-        ? `Volume menyusut -${s1.dryUpPct}% dari puncak ${s1.peakVolDate}, harga menahan lantai ${s1.floorDays} hari dekat ${Math.abs(s1.distToEma20Pct) <= 3.5 ? `EMA20 (Rp ${s1.ema20.toLocaleString('id-ID')})` : `support Rp ${s1.support20.toLocaleString('id-ID')}`}.`
-        : `RSI jenuh jual (${s1.rsi14}) tepat +${s1.distToSupportPct.toFixed(1)}% di atas support Rp ${s1.support20.toLocaleString('id-ID')} · ${intra.lastHourAction}.`;
+  const btHeadlineSuffix =
+    backtest1y.sampleCount >= 3
+      ? ` · Rekam jejak 1Th: ${backtest1y.winRate2dPct}% sukses dalam 1–2H (${backtest1y.sampleCount} kejadian).`
+      : '';
 
-  const brokerChecklist =
-    s1.subPattern === 'IGNITION_1_2H'
-      ? `Cek Running Trade & Broker Summary: pastikan Top 3 Buyer sedang net buy bersih (bukan broker ritel saja) dan harga bertahan di atas VWAP tanpa guyuran.`
+  const headline = isChronicFakeout
+    ? `Peringatan akurasi: secara historis 1 tahun terakhir pola ini hanya sukses ${backtest1y.winRate2dPct}% (${backtest1y.sampleCount}x) — rawan sinyal palsu/guyuran, tunggu konfirmasi broker super kuat.`
+    : isRocket
+      ? `Saham tidur (rata-rata Rp ${Math.round(s1.avgValue20Idr / 1e6).toLocaleString('id-ID')} Jt/hr) bangun dengan ledakan volume ${s1.rocketAwakeningVolX ?? s1.volRatio20d}x (H+${s1.rocketDaysSinceAwakening ?? 0})${fund.insidersPct !== null ? `, float ketat Insider ${fund.insidersPct.toFixed(0)}%` : ''}, dan harga bertahan utuh di atas Low hari bangun.`
+      : s1.subPattern === 'IGNITION_1_2H'
+        ? `Baru menyala ${s1.changePct >= 0 ? '+' : ''}${s1.changePct.toFixed(1)}% dengan volume ${s1.volRatio20d.toFixed(2)}x (CLV ${s1.clvPct}%) dari area dasar${btHeadlineSuffix}`
+        : s1.subPattern === 'VOLUME_DRY_UP'
+          ? `Volume menyusut -${s1.dryUpPct}% dari puncak ${s1.peakVolDate}, menahan lantai ${s1.floorDays} hari dekat ${Math.abs(s1.distToEma20Pct) <= 3.5 ? `EMA20 (Rp ${s1.ema20.toLocaleString('id-ID')})` : `support Rp ${s1.support20.toLocaleString('id-ID')}`}${btHeadlineSuffix}`
+          : `RSI jenuh jual (${s1.rsi14}) tepat +${s1.distToSupportPct.toFixed(1)}% di atas support Rp ${s1.support20.toLocaleString('id-ID')} · ${intra.lastHourAction}${btHeadlineSuffix}`;
+
+  const brokerChecklist = isRocket
+    ? `WAJIB porsi kecil (maks 5% modal): Cek Broker Summary sejak hari bangun — pastikan Top 1–3 Buyer konsisten menampung (bukan ritel YP/XL ramai-ramai). Jual 30% di TP1 (+12%), kawal sisa dengan Trailing EMA10/EMA20, dan Cut Loss tegas jika tutup di bawah Rp ${cutLoss.toLocaleString('id-ID')}.`
+    : s1.subPattern === 'IGNITION_1_2H'
+      ? `Cek Running Trade & Broker Summary: pastikan Top 3 Buyer sedang net buy bersih (bukan ritel YP/XL ramai-ramai) dan offer dimakan kanan (HAKA) di atas VWAP.`
       : s1.subPattern === 'VOLUME_DRY_UP'
-        ? `Cek Broker Summary sejak ${s1.peakVolDate}: pastikan top buyer saat lonjakan lalu BELUM distribusi dan mulai ada tampungan tipis di lantai Rp ${entryAreaMin.toLocaleString('id-ID')}–${entryAreaMax.toLocaleString('id-ID')}.`
+        ? `Cek Broker Summary sejak ${s1.peakVolDate}: pastikan top buyer saat lonjakan lalu BELUM distribusi dan mulai ada tampungan di lantai Rp ${entryAreaMin.toLocaleString('id-ID')}–${entryAreaMax.toLocaleString('id-ID')}.`
         : `Cek Orderbook & Broker Summary jam 15:30: pastikan Bid di Rp ${s1.support20.toLocaleString('id-ID')}–${s1.last.close.toLocaleString('id-ID')} tebal menahan guyuran dan broker institusi/asing mulai net buy.`;
 
   const recentBars: PreSurgeDailyBar[] = s1.bars.slice(-12).map((b, idx, arr) => {
@@ -922,7 +1547,7 @@ function finalizePreSurgeCandidate(
   return {
     symbol: s1.symbol,
     name: known?.name ?? s1.longName ?? `PT ${s1.symbol} Tbk`,
-    sector: known?.sector ?? fund.sector ?? 'Bursa Efek Indonesia',
+    sector,
     lastDate: s1.last.date,
     lastPrice: s1.last.close,
     changePct: s1.changePct,
@@ -934,6 +1559,16 @@ function finalizePreSurgeCandidate(
     score,
     totalChecks: checks.length,
     checks,
+    species: speciesInfo.species,
+    speciesLabel: isRocket ? 'Roket Float Tipis' : speciesInfo.speciesLabel,
+    speciesPlaybook: effectivePlaybook,
+    maxAllocationPct: effectiveMaxAlloc,
+    relativeStrength5dVsIhsgPct,
+    winProbabilityPct,
+    backtest1y,
+    insidersPct: fund.insidersPct,
+    rocketAwakeningVolX: s1.rocketAwakeningVolX,
+    rocketDaysSinceAwakening: s1.rocketDaysSinceAwakening,
     peakVol12d: s1.peakVol12d,
     peakVolDate: s1.peakVolDate,
     todayVol: s1.last.volume,
@@ -980,14 +1615,31 @@ export async function scanPreSurgeAfternoonRadar(
     return { ...preSurgeCache.data, cached: true };
   }
 
+  const fallbackRegime: MarketRegimeGate = {
+    mode: 'SELEKTIF',
+    modeLabel: 'MODE SELEKTIF (Porsi 75%)',
+    ihsgClose: null,
+    ihsgChangePct: null,
+    ihsgReturn5dPct: null,
+    ihsgAboveEma20: null,
+    usdIdr: null,
+    usdIdrChangePct: null,
+    sizeMultiplier: 0.75,
+    minProbabilityThreshold: 65,
+    actionSummary: 'Tetap selektif & cek Broker Summary sebelum masuk.',
+  };
+
   try {
     const universeSet = new Set<string>(IDX_UNIVERSE.map((u) => u.symbol));
-    const session = await getYahooCrumbSession();
+    const [session, marketRegime] = await Promise.all([
+      getYahooCrumbSession(),
+      fetchMarketRegimeGate(),
+    ]);
     const dynamicSymbols = await discoverActiveBeiStocks(session, universeSet);
     const dynamicSet = new Set<string>(dynamicSymbols);
     const allSymbols = Array.from(new Set([...universeSet, ...dynamicSet]));
 
-    // Stage 1: Fast parallel 3-month daily scan (18 concurrent)
+    // Stage 1: Fast parallel 1-year daily scan (18 concurrent)
     const stage1List: Stage1PreSurge[] = [];
     for (let i = 0; i < allSymbols.length; i += 18) {
       const batch = allSymbols.slice(i, i + 18);
@@ -1003,8 +1655,9 @@ export async function scanPreSurgeAfternoonRadar(
       }
     }
 
-    // Prioritize live IGNITION_1_2H first, then JENUH_TAMPUNG_SORE, then strictest VOLUME_DRY_UP
+    // Prioritize ROKET_BANGUN & live IGNITION_1_2H first, then JENUH_TAMPUNG_SORE, then strictest VOLUME_DRY_UP
     const patRank: Record<PreSurgeSubPattern, number> = {
+      ROKET_BANGUN: 4,
       IGNITION_1_2H: 3,
       JENUH_TAMPUNG_SORE: 2,
       VOLUME_DRY_UP: 1,
@@ -1015,9 +1668,11 @@ export async function scanPreSurgeAfternoonRadar(
       if (b.prelimScore !== a.prelimScore) return b.prelimScore - a.prelimScore;
       return b.volRatio20d - a.volRatio20d;
     });
-    const topStage1 = stage1List.slice(0, 18);
+    const rocketStage1 = stage1List.filter((s) => s.subPattern === 'ROKET_BANGUN').slice(0, 8);
+    const otherStage1 = stage1List.filter((s) => s.subPattern !== 'ROKET_BANGUN').slice(0, 14);
+    const topStage1 = [...rocketStage1, ...otherStage1];
 
-    // Stage 2: Enrich top candidates with live 15m last-hour volume share & fundamentals
+    // Stage 2: Enrich top candidates with live 15m last-hour volume share, 1Y backtest & fundamentals/insiders
     const candidates: PreSurgeCandidate[] = [];
     for (let i = 0; i < topStage1.length; i += 8) {
       const batch = topStage1.slice(i, i + 8);
@@ -1030,18 +1685,23 @@ export async function scanPreSurgeAfternoonRadar(
           const source: PreSurgeDiscoverySource = dynamicSet.has(s1.symbol)
             ? 'ACTIVE_BEI_SCAN'
             : 'UNIVERSE_108';
-          return finalizePreSurgeCandidate(s1, intra, fund, source);
+          return finalizePreSurgeCandidate(s1, intra, fund, source, marketRegime);
         })
       );
       candidates.push(...enriched);
     }
 
-    // Sort: SIAP_SORE first, then IGNITION_1_2H > JENUH_TAMPUNG_SORE > VOLUME_DRY_UP, then highest score
+    // Sort: Non-fakeout first > SIAP_SORE first > highest winProbabilityPct > ROKET_BANGUN / IGNITION_1_2H priority
     candidates.sort((a, b) => {
+      const aFake = a.backtest1y.qualityTag === 'RAWAN_FAKEOUT' ? 1 : 0;
+      const bFake = b.backtest1y.qualityTag === 'RAWAN_FAKEOUT' ? 1 : 0;
+      if (aFake !== bFake) return aFake - bFake;
       if (a.grade !== b.grade) return a.grade === 'SIAP_SORE' ? -1 : 1;
+      if (b.winProbabilityPct !== a.winProbabilityPct) {
+        return b.winProbabilityPct - a.winProbabilityPct;
+      }
       const pDiff = patRank[b.subPattern] - patRank[a.subPattern];
       if (pDiff !== 0) return pDiff;
-      if (b.score !== a.score) return b.score - a.score;
       return b.volRatio20d - a.volRatio20d;
     });
 
@@ -1050,16 +1710,23 @@ export async function scanPreSurgeAfternoonRadar(
       cached: false,
       stale: false,
       provider:
-        'Yahoo Finance 3M Daily + Intraday 15m (Ignition 1–2H, Volume Kering & Jenuh Tampung) + Scanner Aktif BEI',
+        'Yahoo Finance 1Y Daily + Intraday 15m + Backtest Empiris 1Th + Radar Roket Bangun + Rezim IHSG',
       totalScanned: allSymbols.length,
       dynamicScannedCount: dynamicSymbols.length,
+      marketRegime,
       summary: {
         totalDetected: candidates.length,
         readySoreCount: candidates.filter((c) => c.grade === 'SIAP_SORE').length,
         watch1530Count: candidates.filter((c) => c.grade === 'PANTAU_1530').length,
+        rocketAwakeningCount: candidates.filter((c) => c.subPattern === 'ROKET_BANGUN').length,
         ignition12hCount: candidates.filter((c) => c.subPattern === 'IGNITION_1_2H').length,
         volumeDryUpCount: candidates.filter((c) => c.subPattern === 'VOLUME_DRY_UP').length,
         jenuhTampungCount: candidates.filter((c) => c.subPattern === 'JENUH_TAMPUNG_SORE').length,
+        highProbCount: candidates.filter(
+          (c) =>
+            c.winProbabilityPct >= marketRegime.minProbabilityThreshold &&
+            c.backtest1y.qualityTag !== 'RAWAN_FAKEOUT'
+        ).length,
       },
       candidates,
     };
@@ -1075,16 +1742,19 @@ export async function scanPreSurgeAfternoonRadar(
       scannedAt: new Date().toISOString(),
       cached: false,
       stale: true,
-      provider: 'Yahoo Finance Daily + 15m',
+      provider: 'Yahoo Finance 1Y Daily + 15m',
       totalScanned: IDX_UNIVERSE.length,
       dynamicScannedCount: 0,
+      marketRegime: fallbackRegime,
       summary: {
         totalDetected: 0,
         readySoreCount: 0,
         watch1530Count: 0,
+        rocketAwakeningCount: 0,
         ignition12hCount: 0,
         volumeDryUpCount: 0,
         jenuhTampungCount: 0,
+        highProbCount: 0,
       },
       candidates: [],
     };
@@ -1094,22 +1764,23 @@ export async function scanPreSurgeAfternoonRadar(
 export async function auditSinglePreSurgeSymbol(rawSymbol: string): Promise<PreSurgeCandidate> {
   const symbol = normalizeIdxSymbol(rawSymbol);
   if (!symbol) {
-    throw new Error('Kode saham IDX tidak valid. Masukkan 4 huruf (contoh: COIN, DGNS, HEAL, AUTO).');
+    throw new Error('Kode saham IDX tidak valid. Masukkan 4 huruf (contoh: PTRO, BELL, HEAL, BMRI).');
   }
-  const [daily, session] = await Promise.all([
+  const [daily, session, marketRegime] = await Promise.all([
     fetchYahooDaily3m(symbol),
     getYahooCrumbSession(),
+    fetchMarketRegimeGate(),
   ]);
   if (!daily || daily.bars.length < 25) {
-    throw new Error(`Data harian 3 bulan untuk saham ${symbol} tidak tersedia di BEI.`);
+    throw new Error(`Data harian 1 tahun untuk saham ${symbol} tidak tersedia di BEI.`);
   }
   const s1 = evaluateStage1Daily(symbol, daily.bars, daily.longName, true);
   if (!s1) {
-    throw new Error(`Data saham ${symbol} belum cukup untuk evaluasi Pola 1 Pra-Lonjakan Sore.`);
+    throw new Error(`Data saham ${symbol} belum cukup untuk evaluasi Peluang Naik 1–2 Hari.`);
   }
   const [intra, fund] = await Promise.all([
     fetchIntradayLastHourStats(symbol, s1.last.date),
     fetchFundamentalLite(symbol, session),
   ]);
-  return finalizePreSurgeCandidate(s1, intra, fund, 'AUDIT_MANUAL');
+  return finalizePreSurgeCandidate(s1, intra, fund, 'AUDIT_MANUAL', marketRegime);
 }

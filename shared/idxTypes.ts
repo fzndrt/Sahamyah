@@ -556,6 +556,17 @@ export interface CronScanReport {
     grade: PreSurgeGrade;
     score: number;
     totalChecks: number;
+    species?: StockSpecies;
+    speciesLabel?: string;
+    maxAllocationPct?: number;
+    winProbabilityPct?: number;
+    backtestWinRate2dPct?: number;
+    backtestSampleCount?: number;
+    backtestQuality?: PreSurgeBacktestStats['qualityTag'];
+    relativeStrength5dVsIhsgPct?: number | null;
+    insidersPct?: number | null;
+    rocketAwakeningVolX?: number | null;
+    rocketDaysSinceAwakening?: number | null;
     dryUpPct: number;
     volRatio20d: number;
     lastHourVolSharePct: number | null;
@@ -995,11 +1006,46 @@ export interface StealthBaseRadarResponse {
   candidates: StealthBaseCandidate[];
 }
 
-export type PreSurgeSubPattern = 'IGNITION_1_2H' | 'VOLUME_DRY_UP' | 'JENUH_TAMPUNG_SORE';
+export type PreSurgeSubPattern =
+  | 'ROKET_BANGUN'
+  | 'IGNITION_1_2H'
+  | 'VOLUME_DRY_UP'
+  | 'JENUH_TAMPUNG_SORE';
 
 export type PreSurgeGrade = 'SIAP_SORE' | 'PANTAU_1530';
 
 export type PreSurgeDiscoverySource = 'UNIVERSE_108' | 'ACTIVE_BEI_SCAN' | 'AUDIT_MANUAL';
+
+export type StockSpecies =
+  | 'BIG_CAP_INSTITUSI'
+  | 'KONGLOMERASI_NARASI'
+  | 'SIKLIKAL_KOMODITAS'
+  | 'LAPIS_3_MOMENTUM';
+
+export type MarketRegimeMode = 'AGRESIF' | 'SELEKTIF' | 'DEFENSIF_TAHAN_CASH';
+
+export interface MarketRegimeGate {
+  mode: MarketRegimeMode;
+  modeLabel: string;
+  ihsgClose: number | null;
+  ihsgChangePct: number | null;
+  ihsgReturn5dPct: number | null;
+  ihsgAboveEma20: boolean | null;
+  usdIdr: number | null;
+  usdIdrChangePct: number | null;
+  sizeMultiplier: number; // 1.0 (AGRESIF), 0.75 (SELEKTIF), 0.5 (DEFENSIF)
+  minProbabilityThreshold: number; // 60 / 65 / 70
+  actionSummary: string;
+}
+
+export interface PreSurgeBacktestStats {
+  sampleCount: number; // Number of historical triggers over ~1 year on this exact ticker
+  winRate2dPct: number; // % of triggers hitting >= +2.5% within 1-2 trading days before -3.5% breakdown
+  avgMaxGain2dPct: number; // Average max high % within T+1..T+2
+  avgMaxDrawdown2dPct: number; // Average max low % within T+1..T+2 (negative)
+  expectancyPct: number; // Estimated net average return per trade after 0.4% BEI fee
+  qualityTag: 'TERUJI_TINGGI' | 'CUKUP_TERUJI' | 'SAMPEL_SEDIKIT' | 'RAWAN_FAKEOUT';
+}
 
 export interface PreSurgeDailyBar {
   date: string;
@@ -1026,6 +1072,14 @@ export interface PreSurgeCandidate {
   score: number;
   totalChecks: number;
   checks: ConfluenceCheck[];
+  // Species & Accuracy Calibration
+  species: StockSpecies;
+  speciesLabel: string;
+  speciesPlaybook: string;
+  maxAllocationPct: number;
+  relativeStrength5dVsIhsgPct: number | null;
+  winProbabilityPct: number;
+  backtest1y: PreSurgeBacktestStats;
   // Key microstructure metrics
   peakVol12d: number;
   peakVolDate: string;
@@ -1047,11 +1101,14 @@ export interface PreSurgeCandidate {
   floorRange3dPct: number;
   clvPct: number;
   obvHolding: boolean;
-  // Fundamental safety shield
+  // Fundamental safety shield & Tight-Float Rocket DNA
   peRatio: number | null;
   pbvRatio: number | null;
   roePct: number | null;
   dividendYieldPct: number | null;
+  insidersPct: number | null; // % held by controlling insiders (>=50% = tight float like MGLV/JARR/PGUN/CBRE)
+  rocketAwakeningVolX: number | null; // Awakening volume surge vs sleeping 20d avg
+  rocketDaysSinceAwakening: number | null; // 0 = waking up today, 1..5 = T+1..T+5 holding above awakening Low
   fundamentalNote: string;
   // Tight execution plan
   entryAreaMin: number;
@@ -1074,13 +1131,16 @@ export interface PreSurgeRadarResponse {
   provider: string;
   totalScanned: number;
   dynamicScannedCount: number;
+  marketRegime: MarketRegimeGate;
   summary: {
     totalDetected: number;
     readySoreCount: number;
     watch1530Count: number;
+    rocketAwakeningCount: number;
     ignition12hCount: number;
     volumeDryUpCount: number;
     jenuhTampungCount: number;
+    highProbCount: number;
   };
   candidates: PreSurgeCandidate[];
 }

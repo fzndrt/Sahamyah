@@ -5,10 +5,12 @@ import {
   Crosshair,
   RefreshCw,
   Search,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  MarketRegimeGate,
   PreSurgeCandidate,
   PreSurgeRadarResponse,
   PreSurgeSubPattern,
@@ -19,7 +21,36 @@ interface PreSurgeRadarViewProps {
   onInspectSymbol: (symbol: string) => void;
 }
 
-type PatternFilter = 'ALL' | PreSurgeSubPattern | 'BUDGET_2JT';
+type PatternFilter = 'ALL' | 'HIGH_PROB' | PreSurgeSubPattern | 'BUDGET_2JT';
+type BrokerConfirmState = 'AKUMULASI' | 'CAMPURAN' | 'DISTRIBUSI';
+type OrderbookConfirmState = 'HAKA' | 'NORMAL' | 'GUYURAN';
+
+const CAPITAL_STORAGE_KEY = 'pilar_idx_trading_capital_v1';
+
+function loadSavedCapital(): number {
+  try {
+    const raw = localStorage.getItem(CAPITAL_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 500_000) return Math.round(parsed);
+  } catch {
+    // ignore
+  }
+  return 10_000_000;
+}
+
+const DEFAULT_REGIME_GATE: MarketRegimeGate = {
+  mode: 'SELEKTIF',
+  modeLabel: 'SELEKTIF (Porsi 75%)',
+  ihsgClose: null,
+  ihsgChangePct: null,
+  ihsgReturn5dPct: null,
+  ihsgAboveEma20: null,
+  usdIdr: null,
+  usdIdrChangePct: null,
+  sizeMultiplier: 0.75,
+  minProbabilityThreshold: 65,
+  actionSummary: 'Menunggu sinkronisasi rezim IHSG.',
+};
 
 function DryUpPriceVolumeChart({
   bars,
@@ -188,6 +219,21 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
 
+  // Interactive Pre-Entry Confirmation Gate & Precision Lot Calculator
+  const [capitalIdr, setCapitalIdr] = useState<number>(() => loadSavedCapital());
+  const [brokerCheck, setBrokerCheck] = useState<BrokerConfirmState>('CAMPURAN');
+  const [orderbookCheck, setOrderbookCheck] = useState<OrderbookConfirmState>('NORMAL');
+
+  const updateCapital = (val: number) => {
+    const clean = Math.max(500_000, Math.round(val));
+    setCapitalIdr(clean);
+    try {
+      localStorage.setItem(CAPITAL_STORAGE_KEY, String(clean));
+    } catch {
+      // ignore
+    }
+  };
+
   const fetchRadar = useCallback(async (force = false) => {
     if (force) setRefreshing(true);
     else setLoading(true);
@@ -197,7 +243,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
       const res = await fetch(url);
       const json = (await res.json()) as PreSurgeRadarResponse & { error?: string };
       if (!res.ok || !Array.isArray(json.candidates)) {
-        throw new Error(json.error || `Gagal memindai Radar Pra-Lonjakan Sore (HTTP ${res.status})`);
+        throw new Error(json.error || `Gagal memindai Radar Peluang 1–2 Hari (HTTP ${res.status})`);
       }
       setData(json);
       setSelectedSymbol((prev) => {
@@ -206,7 +252,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
       });
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Gagal memuat Radar Pra-Lonjakan Sore (Pola 1).'
+        err instanceof Error ? err.message : 'Gagal memuat Radar Peluang Naik 1–2 Hari.'
       );
     } finally {
       setLoading(false);
@@ -217,6 +263,12 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
   useEffect(() => {
     void fetchRadar(false);
   }, [fetchRadar]);
+
+  // Reset manual broker confirmation toggles when switching selected stock
+  useEffect(() => {
+    setBrokerCheck('CAMPURAN');
+    setOrderbookCheck('NORMAL');
+  }, [selectedSymbol]);
 
   const handleManualAudit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -232,7 +284,11 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
       }
       const audited = json.candidate;
       setData((prev) => {
+        const regime = prev?.marketRegime ?? DEFAULT_REGIME_GATE;
         if (!prev) {
+          const isHighProb =
+            audited.winProbabilityPct >= regime.minProbabilityThreshold &&
+            audited.backtest1y.qualityTag !== 'RAWAN_FAKEOUT';
           return {
             scannedAt: new Date().toISOString(),
             cached: false,
@@ -240,13 +296,16 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             provider: 'Audit Manual Peluang 1–2H',
             totalScanned: 1,
             dynamicScannedCount: 0,
+            marketRegime: regime,
             summary: {
               totalDetected: 1,
               readySoreCount: audited.grade === 'SIAP_SORE' ? 1 : 0,
               watch1530Count: audited.grade === 'PANTAU_1530' ? 1 : 0,
+              rocketAwakeningCount: audited.subPattern === 'ROKET_BANGUN' ? 1 : 0,
               ignition12hCount: audited.subPattern === 'IGNITION_1_2H' ? 1 : 0,
               volumeDryUpCount: audited.subPattern === 'VOLUME_DRY_UP' ? 1 : 0,
               jenuhTampungCount: audited.subPattern === 'JENUH_TAMPUNG_SORE' ? 1 : 0,
+              highProbCount: isHighProb ? 1 : 0,
             },
             candidates: [audited],
           };
@@ -262,9 +321,15 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             totalDetected: nextList.length,
             readySoreCount: nextList.filter((c) => c.grade === 'SIAP_SORE').length,
             watch1530Count: nextList.filter((c) => c.grade === 'PANTAU_1530').length,
+            rocketAwakeningCount: nextList.filter((c) => c.subPattern === 'ROKET_BANGUN').length,
             ignition12hCount: nextList.filter((c) => c.subPattern === 'IGNITION_1_2H').length,
             volumeDryUpCount: nextList.filter((c) => c.subPattern === 'VOLUME_DRY_UP').length,
             jenuhTampungCount: nextList.filter((c) => c.subPattern === 'JENUH_TAMPUNG_SORE').length,
+            highProbCount: nextList.filter(
+              (c) =>
+                c.winProbabilityPct >= regime.minProbabilityThreshold &&
+                c.backtest1y.qualityTag !== 'RAWAN_FAKEOUT'
+            ).length,
           },
         };
       });
@@ -278,12 +343,21 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
     }
   };
 
+  const regime = data?.marketRegime ?? DEFAULT_REGIME_GATE;
+
   const filteredCandidates = useMemo(() => {
     const list = data?.candidates ?? [];
     if (filter === 'ALL') return list;
+    if (filter === 'HIGH_PROB') {
+      return list.filter(
+        (c) =>
+          c.winProbabilityPct >= regime.minProbabilityThreshold &&
+          c.backtest1y.qualityTag !== 'RAWAN_FAKEOUT'
+      );
+    }
     if (filter === 'BUDGET_2JT') return list.filter((c) => c.lastPrice <= 3000);
     return list.filter((c) => c.subPattern === filter);
-  }, [data, filter]);
+  }, [data, filter, regime.minProbabilityThreshold]);
 
   const activeCandidate = useMemo(() => {
     if (filteredCandidates.length === 0) return null;
@@ -293,6 +367,49 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
     }
     return filteredCandidates[0];
   }, [filteredCandidates, selectedSymbol]);
+
+  const entryGateEval = useMemo(() => {
+    if (!activeCandidate) return null;
+    const brokerAdj =
+      brokerCheck === 'AKUMULASI' ? 8 : brokerCheck === 'DISTRIBUSI' ? -25 : 0;
+    const bookAdj =
+      orderbookCheck === 'HAKA' ? 5 : orderbookCheck === 'GUYURAN' ? -22 : 0;
+    const finalProb = Math.round(
+      Math.max(10, Math.min(90, activeCandidate.winProbabilityPct + brokerAdj + bookAdj))
+    );
+    const isTrap =
+      brokerCheck === 'DISTRIBUSI' ||
+      orderbookCheck === 'GUYURAN' ||
+      activeCandidate.backtest1y.qualityTag === 'RAWAN_FAKEOUT';
+
+    const verdict: 'MASUK' | 'TUNGGU' | 'BATAL' = isTrap
+      ? 'BATAL'
+      : finalProb >= regime.minProbabilityThreshold
+        ? 'MASUK'
+        : 'TUNGGU';
+
+    // Precision Position Sizing: min(Risk 1.5% capital / risk per share, Species Max Alloc % * Regime Multiplier)
+    const effectiveAllocPct = Number(
+      Math.max(3, activeCandidate.maxAllocationPct * regime.sizeMultiplier).toFixed(1)
+    );
+    const maxValueByAlloc = (capitalIdr * effectiveAllocPct) / 100;
+    const riskPerShare = Math.max(activeCandidate.lastPrice - activeCandidate.cutLoss, 1);
+    const riskBudgetIdr = capitalIdr * 0.015 * regime.sizeMultiplier;
+    const lotsByRisk = Math.floor(riskBudgetIdr / (riskPerShare * 100));
+    const lotsByAlloc = Math.floor(maxValueByAlloc / Math.max(activeCandidate.lotCostIdr, 1));
+    const optimalLots = verdict === 'BATAL' ? 0 : Math.max(0, Math.min(lotsByRisk, lotsByAlloc));
+    const buyValueIdr = optimalLots * activeCandidate.lotCostIdr;
+    const maxLossIdr = optimalLots * riskPerShare * 100;
+
+    return {
+      finalProb,
+      verdict,
+      effectiveAllocPct,
+      optimalLots,
+      buyValueIdr,
+      maxLossIdr,
+    };
+  }, [activeCandidate, brokerCheck, orderbookCheck, capitalIdr, regime]);
 
   return (
     <div className="space-y-6">
@@ -310,13 +427,15 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
               Radar Peluang Naik 1–2 Hari (Probabilitas Tinggi)
             </h2>
             <p className="max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Mendeteksi 3 pemicu cepat berprobabilitas tinggi dari seluruh BEI aktif:
-              <strong className="text-slate-800 dark:text-slate-200"> (1) Baru Menyala 1–2H</strong>{' '}
-              (breakout segar +2% s/d +14,5%, lonjakan volume &ge;1,45x, tutup dekat High dari base/support),{' '}
+              Mendeteksi 4 pemicu cepat berprobabilitas tinggi dari seluruh BEI aktif:
+              <strong className="text-slate-800 dark:text-slate-200"> (0) Roket Bangun</strong>{' '}
+              (DNA 10-saham MGLV/PACK/PGUN/CBRE: saham tidur &le;Rp 2,5M/hr meledak &ge;3x vol, float Insider &ge;50%, bertahan di atas Low hari bangun),{' '}
+              <strong className="text-slate-800 dark:text-slate-200">(1) Baru Menyala 1–2H</strong>{' '}
+              (breakout likuid +2% s/d +14,5%),{' '}
               <strong className="text-slate-800 dark:text-slate-200">(1A) Volume Kering &ge;70%</strong>{' '}
               di lantai/EMA20, dan{' '}
               <strong className="text-slate-800 dark:text-slate-200">(1B) Jenuh Lantai + Tampung Sore</strong>{' '}
-              (RSI &le;28). Otomatis menyaring saham papan FCA/gocap dan saham tidur tanpa likuiditas.
+              (RSI &le;28).
             </p>
           </div>
 
@@ -333,17 +452,50 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
           </div>
         </div>
 
+        {/* Live IHSG + USD/IDR Market Regime Gate Banner */}
+        <div
+          className={`mt-4 border-l-2 px-3.5 py-2.5 text-xs ${
+            regime.mode === 'AGRESIF'
+              ? 'border-emerald-600 bg-emerald-50/70 text-emerald-950 dark:bg-emerald-950/25 dark:text-emerald-200'
+              : regime.mode === 'DEFENSIF_TAHAN_CASH'
+                ? 'border-red-600 bg-red-50/70 text-red-950 dark:bg-red-950/25 dark:text-red-200'
+                : 'border-amber-500 bg-amber-50/70 text-amber-950 dark:bg-amber-950/25 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold uppercase tracking-wide">
+              Gerbang Rezim Pasar: {regime.modeLabel}
+            </span>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+              {regime.ihsgClose !== null && (
+                <span>
+                  IHSG {regime.ihsgClose.toLocaleString('id-ID')} (
+                  {regime.ihsgChangePct !== null ? formatSignedPct(regime.ihsgChangePct) : '—'})
+                </span>
+              )}
+              {regime.usdIdr !== null && (
+                <span>
+                  USD/IDR {regime.usdIdr.toLocaleString('id-ID')} (
+                  {regime.usdIdrChangePct !== null ? formatSignedPct(regime.usdIdrChangePct) : '—'})
+                </span>
+              )}
+              <span>Ambang Prob &ge;{regime.minProbabilityThreshold}%</span>
+            </div>
+          </div>
+          <p className="mt-1 leading-relaxed opacity-90">{regime.actionSummary}</p>
+        </div>
+
         {/* Summary KPI Bar */}
-        <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-200 pt-4 sm:grid-cols-4 dark:border-slate-800">
+        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-200 pt-4 sm:grid-cols-5 dark:border-slate-800">
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Emiten Dipindai (BEI Aktif)
+              Emiten Dipindai (1Th Backtest)
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {data ? data.totalScanned : '—'}
               {data && data.dynamicScannedCount > 0 && (
                 <span className="ml-1.5 text-xs font-normal text-slate-500 dark:text-slate-400">
-                  (+{data.dynamicScannedCount} di luar 108)
+                  (+{data.dynamicScannedCount})
                 </span>
               )}
             </div>
@@ -351,28 +503,37 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
 
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Baru Menyala (1–2H)
+              Lolos Prob &ge;{regime.minProbabilityThreshold}%
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+              {data ? data.summary.highProbCount : '—'}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Roket Bangun (Pola MGLV)
+            </div>
+            <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-violet-700 dark:text-violet-400">
+              {data ? data.summary.rocketAwakeningCount : '—'}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Baru Menyala (1–2H)
+            </div>
+            <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-700 dark:text-amber-400">
               {data ? data.summary.ignition12hCount : '—'}
             </div>
           </div>
 
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              1A · Volume Kering
-            </div>
-            <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-700 dark:text-amber-400">
-              {data ? data.summary.volumeDryUpCount : '—'}
-            </div>
-          </div>
-
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              1B · Jenuh Tampung Sore
+              Vol Kering / Jenuh Lantai
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-blue-700 dark:text-blue-400">
-              {data ? data.summary.jenuhTampungCount : '—'}
+              {data ? data.summary.volumeDryUpCount + data.summary.jenuhTampungCount : '—'}
             </div>
           </div>
         </div>
@@ -384,16 +545,24 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
           {[
             { id: 'ALL' as const, label: `Semua (${data?.candidates.length ?? 0})` },
             {
+              id: 'HIGH_PROB' as const,
+              label: `Lolos Prob >=${regime.minProbabilityThreshold}% (${data?.summary.highProbCount ?? 0})`,
+            },
+            {
+              id: 'ROKET_BANGUN' as const,
+              label: `Roket Bangun (${data?.summary.rocketAwakeningCount ?? 0})`,
+            },
+            {
               id: 'IGNITION_1_2H' as const,
-              label: `Baru Menyala 1–2H (${data?.summary.ignition12hCount ?? 0})`,
+              label: `Baru Menyala (${data?.summary.ignition12hCount ?? 0})`,
             },
             {
               id: 'VOLUME_DRY_UP' as const,
-              label: `1A · Volume Kering (${data?.summary.volumeDryUpCount ?? 0})`,
+              label: `Vol Kering (${data?.summary.volumeDryUpCount ?? 0})`,
             },
             {
               id: 'JENUH_TAMPUNG_SORE' as const,
-              label: `1B · Jenuh Tampung (${data?.summary.jenuhTampungCount ?? 0})`,
+              label: `Jenuh Lantai (${data?.summary.jenuhTampungCount ?? 0})`,
             },
             {
               id: 'BUDGET_2JT' as const,
@@ -501,30 +670,30 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                               {item.symbol}
                             </span>
                             <span
-                              className={`text-[10px] font-bold uppercase ${
-                                item.subPattern === 'IGNITION_1_2H' || item.grade === 'SIAP_SORE'
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-amber-700 dark:text-amber-400'
+                              className={`font-mono text-[10px] font-bold uppercase tabular-nums ${
+                                item.backtest1y.qualityTag === 'RAWAN_FAKEOUT'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : item.winProbabilityPct >= regime.minProbabilityThreshold
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-400'
                               }`}
                             >
-                              {item.subPattern === 'IGNITION_1_2H'
-                                ? 'MENYALA 1–2H'
-                                : item.grade === 'SIAP_SORE'
-                                  ? 'SIAP SORE'
-                                  : 'PANTAU 15:30'}
+                              {item.backtest1y.qualityTag === 'RAWAN_FAKEOUT'
+                                ? `FAKEOUT (${item.winProbabilityPct}%)`
+                                : `PROB ${item.winProbabilityPct}%`}
                             </span>
-                            {item.discoverySource === 'ACTIVE_BEI_SCAN' && (
-                              <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-400">
-                                · Luar 108
-                              </span>
-                            )}
+                            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                              · {item.speciesLabel}
+                            </span>
                           </div>
                           <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                            {item.subPattern === 'IGNITION_1_2H'
-                              ? `Menyala 1–2H · Vol ${item.volRatio20d}x · RSI ${item.rsi14}`
-                              : item.subPattern === 'VOLUME_DRY_UP'
-                                ? `1A · Vol Kering -${item.dryUpPct}% (${item.floorDays}H lantai)`
-                                : `1B · Jenuh RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp)`}
+                            {item.subPattern === 'ROKET_BANGUN'
+                              ? `Roket Bangun (H+${item.rocketDaysSinceAwakening ?? 0}) · Vol ${item.rocketAwakeningVolX ?? item.volRatio20d}x${item.insidersPct !== null ? ` · Insider ${item.insidersPct.toFixed(0)}%` : ''}`
+                              : item.subPattern === 'IGNITION_1_2H'
+                                ? `Menyala 1–2H · Vol ${item.volRatio20d}x · RSI ${item.rsi14}`
+                                : item.subPattern === 'VOLUME_DRY_UP'
+                                  ? `1A · Vol Kering -${item.dryUpPct}% (${item.floorDays}H lantai)`
+                                  : `1B · Jenuh RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp)`}
                           </div>
                         </div>
 
@@ -546,10 +715,9 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
 
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-mono tabular-nums">
-                          Skor {item.score}/{item.totalChecks} ·{' '}
-                          {item.lastHourVolSharePct !== null
-                            ? `Vol Sore ${item.lastHourVolSharePct}%`
-                            : `Vol ${item.volRatio20d}x`}
+                          {item.backtest1y.sampleCount >= 3
+                            ? `BT 1Th: WR ${item.backtest1y.winRate2dPct}% (n=${item.backtest1y.sampleCount})`
+                            : `Skor ${item.score}/${item.totalChecks} · BT n=${item.backtest1y.sampleCount}`}
                         </span>
                         <span className="font-mono tabular-nums">
                           CL {formatRp(item.cutLoss)} (-{item.riskPct}%)
@@ -634,30 +802,42 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                 <div className="mt-4 grid grid-cols-2 gap-3 border-y border-slate-200 py-3.5 sm:grid-cols-4 dark:border-slate-800">
                   <div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {activeCandidate.subPattern === 'IGNITION_1_2H'
-                        ? 'Lonjakan Vol vs 20H'
-                        : 'Susut Vol vs Puncak'}
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? 'Ledakan Bangun'
+                        : activeCandidate.subPattern === 'IGNITION_1_2H'
+                          ? 'Lonjakan Vol vs 20H'
+                          : 'Susut Vol vs Puncak'}
                     </div>
                     <div
                       className={`font-mono text-sm font-bold tabular-nums ${
-                        activeCandidate.subPattern === 'IGNITION_1_2H'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-700 dark:text-amber-400'
+                        activeCandidate.subPattern === 'ROKET_BANGUN'
+                          ? 'text-violet-700 dark:text-violet-400'
+                          : activeCandidate.subPattern === 'IGNITION_1_2H'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
                       }`}
                     >
-                      {activeCandidate.subPattern === 'IGNITION_1_2H'
-                        ? `${activeCandidate.volRatio20d}x (Segar)`
-                        : `-${activeCandidate.dryUpPct}% (${activeCandidate.volRatio20d}x 20H)`}
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? `${activeCandidate.rocketAwakeningVolX ?? activeCandidate.volRatio20d}x (H+${activeCandidate.rocketDaysSinceAwakening ?? 0})`
+                        : activeCandidate.subPattern === 'IGNITION_1_2H'
+                          ? `${activeCandidate.volRatio20d}x (Segar)`
+                          : `-${activeCandidate.dryUpPct}% (${activeCandidate.volRatio20d}x 20H)`}
                     </div>
                   </div>
                   <div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Porsi Vol Jam Akhir
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? 'Insider (Float Ketat)'
+                        : 'Porsi Vol Jam Akhir'}
                     </div>
                     <div className="font-mono text-sm font-bold tabular-nums text-blue-700 dark:text-blue-400">
-                      {activeCandidate.lastHourVolSharePct !== null
-                        ? `${activeCandidate.lastHourVolSharePct}%`
-                        : 'Menunggu'}
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? activeCandidate.insidersPct !== null
+                          ? `${activeCandidate.insidersPct.toFixed(1)}%`
+                          : 'Cek KSEI'
+                        : activeCandidate.lastHourVolSharePct !== null
+                          ? `${activeCandidate.lastHourVolSharePct}%`
+                          : 'Menunggu'}
                     </div>
                   </div>
                   <div>
@@ -678,11 +858,96 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                   </div>
                 </div>
 
+                {/* Species Playbook & 1-Year Empirical Backtest Proof */}
+                <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        Spesies: {activeCandidate.speciesLabel}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-slate-600 dark:text-slate-400">
+                        Maks {activeCandidate.maxAllocationPct}% Modal
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                      {activeCandidate.speciesPlaybook}
+                    </p>
+                    {activeCandidate.relativeStrength5dVsIhsgPct !== null && (
+                      <div className="mt-1.5 font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
+                        Kekuatan 5H vs IHSG:{' '}
+                        <strong
+                          className={
+                            activeCandidate.relativeStrength5dVsIhsgPct >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }
+                        >
+                          {formatSignedPct(activeCandidate.relativeStrength5dVsIhsgPct)}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        Backtest Empiris 1 Tahun (T+1..T+2)
+                      </span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          activeCandidate.backtest1y.qualityTag === 'TERUJI_TINGGI'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : activeCandidate.backtest1y.qualityTag === 'RAWAN_FAKEOUT'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {activeCandidate.backtest1y.sampleCount >= 3
+                          ? `WR ${activeCandidate.backtest1y.winRate2dPct}% (n=${activeCandidate.backtest1y.sampleCount})`
+                          : `Sampel ${activeCandidate.backtest1y.sampleCount}x`}
+                      </span>
+                    </div>
+                    {activeCandidate.backtest1y.sampleCount > 0 ? (
+                      <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">Rata Naik 2H</div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                            +{activeCandidate.backtest1y.avgMaxGain2dPct}%
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">Rata Turun 2H</div>
+                          <div className="font-bold text-red-600 dark:text-red-400">
+                            {activeCandidate.backtest1y.avgMaxDrawdown2dPct}%
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">Ekspektasi Net</div>
+                          <div
+                            className={`font-bold ${
+                              activeCandidate.backtest1y.expectancyPct >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {activeCandidate.backtest1y.expectancyPct >= 0 ? '+' : ''}
+                            {activeCandidate.backtest1y.expectancyPct}%
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Pola ini jarang muncul pada saham ini dalam 1 tahun terakhir — gunakan konfirmasi broker ekstra ketat.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
                 {/* Tight Afternoon Execution Plan */}
                 <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
                     <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
-                      Area Beli Sore
+                      Area Beli Ideal
                     </div>
                     <div className="mt-0.5 font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100">
                       {formatRp(activeCandidate.entryAreaMin)}–{formatRp(activeCandidate.entryAreaMax)}
@@ -706,13 +971,17 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
 
                   <div className="border border-emerald-200 bg-emerald-50/50 p-2.5 dark:border-emerald-900/40 dark:bg-emerald-950/20">
                     <div className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-400">
-                      Target Pantulan 1
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? 'Target Amankan Modal'
+                        : 'Target Pantulan 1'}
                     </div>
                     <div className="mt-0.5 font-mono text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
                       {formatRp(activeCandidate.tp1)}
                     </div>
                     <div className="mt-0.5 font-mono text-[10px] text-emerald-700/80 tabular-nums dark:text-emerald-400/80">
-                      +{activeCandidate.rewardTp1Pct}% (jual 50%)
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? `+${activeCandidate.rewardTp1Pct}% (jual 30%)`
+                        : `+${activeCandidate.rewardTp1Pct}% (jual 50%)`}
                     </div>
                   </div>
 
@@ -724,21 +993,167 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                       {formatRp(activeCandidate.tp2)}
                     </div>
                     <div className="mt-0.5 font-mono text-[10px] text-slate-500 tabular-nums">
-                      Trailing ketat
+                      {activeCandidate.subPattern === 'ROKET_BANGUN'
+                        ? 'Sisa 70% Trail EMA10/20'
+                        : 'Trailing ketat'}
                     </div>
                   </div>
                 </div>
 
-                {/* Mandatory 15:30 WIB Broker Summary Check Box */}
-                <div className="mt-4 border-l-2 border-amber-500 bg-amber-50/60 px-3.5 py-2.5 text-xs text-amber-950 dark:bg-amber-950/20 dark:text-amber-200">
-                  <div className="font-bold">Konfirmasi Wajib 15:30 WIB di Aplikasi Sekuritas:</div>
-                  <p className="mt-0.5 leading-relaxed">{activeCandidate.brokerChecklist}</p>
-                </div>
+                {/* Interactive Pre-Entry Broker Confirmation Gate & Precision Lot Calculator */}
+                {entryGateEval && (
+                  <div className="mt-4 border border-slate-300 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-950/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-800">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        <span>Gerbang Final Sekuritas &amp; Kalkulator Lot Presisi</span>
+                      </div>
+                      <span
+                        className={`font-mono text-xs font-bold uppercase tabular-nums ${
+                          entryGateEval.verdict === 'MASUK'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : entryGateEval.verdict === 'BATAL'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {entryGateEval.verdict === 'MASUK'
+                          ? `LAYAK MASUK (PROB ${entryGateEval.finalProb}%)`
+                          : entryGateEval.verdict === 'BATAL'
+                            ? `BATALKAN — RAWAN JEBAKAN (${entryGateEval.finalProb}%)`
+                            : `TUNGGU KONFIRMASI (${entryGateEval.finalProb}%)`}
+                      </span>
+                    </div>
 
-                {/* 5-Point Pola 1 Confluence Checks */}
+                    <p className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                      {activeCandidate.brokerChecklist}
+                    </p>
+
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                          1. Cek Broker Summary di Sekuritas
+                        </div>
+                        <div className="mt-1 grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'AKUMULASI', label: 'Top 3 Akum' },
+                              { id: 'CAMPURAN', label: 'Campuran' },
+                              { id: 'DISTRIBUSI', label: 'Distribusi' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setBrokerCheck(opt.id)}
+                              className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                brokerCheck === opt.id
+                                  ? opt.id === 'AKUMULASI'
+                                    ? 'border-emerald-700 bg-emerald-700 text-white'
+                                    : opt.id === 'DISTRIBUSI'
+                                      ? 'border-red-600 bg-red-600 text-white'
+                                      : 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                          2. Cek Bid-Offer / Running Trade
+                        </div>
+                        <div className="mt-1 grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'HAKA', label: 'HAKA Offer' },
+                              { id: 'NORMAL', label: 'Normal' },
+                              { id: 'GUYURAN', label: 'Guyuran' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setOrderbookCheck(opt.id)}
+                              className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                orderbookCheck === opt.id
+                                  ? opt.id === 'HAKA'
+                                    ? 'border-emerald-700 bg-emerald-700 text-white'
+                                    : opt.id === 'GUYURAN'
+                                      ? 'border-red-600 bg-red-600 text-white'
+                                      : 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Capital Input & Auto-Calculated Precision Lot Sizing */}
+                    <div className="mt-3 flex flex-col gap-3 border-t border-slate-200 pt-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                          Modal Anda:
+                        </span>
+                        <input
+                          type="number"
+                          min={500000}
+                          step={500000}
+                          value={capitalIdr}
+                          onChange={(e) => updateCapital(Number(e.target.value) || 1_000_000)}
+                          aria-label="Modal Trading dalam Rupiah"
+                          className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        {[2_000_000, 10_000_000, 25_000_000, 50_000_000].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => updateCapital(preset)}
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                              capitalIdr === preset
+                                ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                                : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400'
+                            }`}
+                          >
+                            {preset / 1_000_000}Jt
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums">
+                        <div>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Lot Ideal: </span>
+                          <strong className="text-slate-900 dark:text-slate-100">
+                            {entryGateEval.optimalLots} lot
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Nilai: </span>
+                          <strong className="text-slate-900 dark:text-slate-100">
+                            {formatRp(entryGateEval.buyValueIdr)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Maks CL: </span>
+                          <strong className="text-red-600 dark:text-red-400">
+                            -{formatRp(entryGateEval.maxLossIdr)}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 5-Point Confluence Checks */}
                 <div className="mt-4 space-y-2">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Audit 5 Parameter Pola 1 ({activeCandidate.score}/{activeCandidate.totalChecks} Lulus)
+                    Audit 5 Parameter Akurasi ({activeCandidate.score}/{activeCandidate.totalChecks} Lulus)
                   </div>
                   <div className="divide-y divide-slate-200 border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
                     {activeCandidate.checks.map((chk) => (
