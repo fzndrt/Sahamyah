@@ -28,6 +28,7 @@ export const IDX_UNIVERSE: IdxStockMeta[] = [
   { symbol: 'BUMI', yahooTicker: 'BUMI.JK', name: 'Bumi Resources Tbk', sector: 'Energi & Tambang' },
   { symbol: 'ENRG', yahooTicker: 'ENRG.JK', name: 'Energi Mega Persada Tbk', sector: 'Energi & Tambang' },
   { symbol: 'HRUM', yahooTicker: 'HRUM.JK', name: 'Harum Energy Tbk', sector: 'Energi & Tambang' },
+  { symbol: 'BYAN', yahooTicker: 'BYAN.JK', name: 'Bayan Resources Tbk', sector: 'Energi & Tambang' },
   { symbol: 'RAJA', yahooTicker: 'RAJA.JK', name: 'Rukun Raharja Tbk', sector: 'Distribusi Energi' },
   // Mineral, Logam & Petrokimia Aktif
   { symbol: 'ANTM', yahooTicker: 'ANTM.JK', name: 'Aneka Tambang Tbk', sector: 'Mineral & Logam' },

@@ -750,7 +750,10 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     });
   }
 
-  // 2b. Live Ignition 1-2 Hari, Kerek Pelan (Pola DEWI), & Jenuh Tampung Sore (ANTI-FAKEOUT & PROBABILITY GATED)
+  // 2b. Live Ignition 1-2 Hari, Eskalasi Breakout (RATU/MGLV), Reversal Sapu Lantai (IDEA), Simpati Grup (RATU->RAJA), Kerek Pelan (DEWI), & Jenuh/Dry-Up (ANTI-FAKEOUT & PROBABILITY GATED)
+  let eskalasiAdded = 0;
+  let sapuAdded = 0;
+  let simpatiAdded = 0;
   let kerekAdded = 0;
   let jenuhAdded = 0;
   let dryUpAdded = 0;
@@ -762,10 +765,14 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     ) {
       continue; // DILARANG masuk daftar beli — otomatis masuk blok [5] ALARM JUAL DISTRIBUSI
     }
-    if (item.grade !== 'SIAP_SORE') continue;
     if (item.backtestQuality === 'RAWAN_FAKEOUT') continue;
     const prob = item.winProbabilityPct ?? 60;
-    if (prob < regime.minProb) continue;
+    const isStrongSimpati =
+      item.subPattern === 'SIMPATI_GRUP' &&
+      item.score >= 4 &&
+      prob >= Math.max(58, regime.minProb - 4);
+    if (item.grade !== 'SIAP_SORE' && !isStrongSimpati) continue;
+    if (!isStrongSimpati && prob < regime.minProb) continue;
 
     const btText =
       (item.backtestSampleCount ?? 0) >= 3 && item.backtestWinRate2dPct !== undefined
@@ -776,7 +783,47 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
       : '';
     const speciesShort = item.speciesLabel ? ` · ${item.speciesLabel}` : '';
 
-    if (item.subPattern === 'IGNITION_1_2H') {
+    if (item.subPattern === 'ESKALASI_BREAKOUT' && eskalasiAdded < 3) {
+      eskalasiAdded++;
+      const streakTxt = item.greenStreakDays ? `${item.greenStreakDays}H Hijau · ` : '';
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 94 + Math.round(prob / 5),
+        tag: `ESKALASI BREAKOUT · Prob ${prob}%`,
+        detail: `${streakTxt}Vol ${item.volRatio20d.toFixed(1)}x${btText}${allocText}`,
+        tp1: item.tp1,
+        cutLoss: item.cutLoss,
+      });
+    } else if (item.subPattern === 'REVERSAL_SAPU_LANTAI' && sapuAdded < 2) {
+      sapuAdded++;
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 92 + Math.round(prob / 5),
+        tag: `REVERSAL SAPU LANTAI · Prob ${prob}%`,
+        detail: `Vol ${item.volRatio20d.toFixed(1)}x · RSI ${item.rsi14}${btText}${allocText}`,
+        tp1: item.tp1,
+        cutLoss: item.cutLoss,
+      });
+    } else if (item.subPattern === 'SIMPATI_GRUP' && simpatiAdded < 2) {
+      simpatiAdded++;
+      const leaderTxt = item.sympathyLeaderSymbol
+        ? `${item.sympathyLeaderSymbol} ${(item.sympathyLeaderChangePct ?? 0) >= 0 ? '+' : ''}${(item.sympathyLeaderChangePct ?? 0).toFixed(1)}%`
+        : 'Leader Breakout';
+      upsertShortTerm({
+        symbol: item.symbol,
+        price: item.lastPrice,
+        changePct: item.changePct,
+        priority: 91 + Math.round(prob / 6),
+        tag: `SIMPATI GRUP (${leaderTxt}) · Prob ${prob}%`,
+        detail: `${item.sympathyGroupName ?? 'Grup'} · +${item.distToSupportPct.toFixed(1)}% Supp · Dry-Up -${item.dryUpPct}%${allocText}`,
+        tp1: item.tp1,
+        cutLoss: item.cutLoss,
+      });
+    } else if (item.subPattern === 'IGNITION_1_2H') {
       upsertShortTerm({
         symbol: item.symbol,
         price: item.lastPrice,
@@ -811,13 +858,14 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
       });
     } else if (item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score >= 4 && jenuhAdded < 2) {
       jenuhAdded++;
+      const dojiTag = item.dryUpPct >= 80 && item.changePct >= -1.0 ? 'DOJI REM LANTAI' : 'JENUH LANTAI';
       upsertShortTerm({
         symbol: item.symbol,
         price: item.lastPrice,
         changePct: item.changePct,
         priority: 82 + Math.round(prob / 6),
-        tag: `JENUH LANTAI · Prob ${prob}%`,
-        detail: `RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp)${btText}${allocText}`,
+        tag: `${dojiTag} · Prob ${prob}%`,
+        detail: `RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp · Dry -${item.dryUpPct}%)${btText}${allocText}`,
         tp1: item.tp1,
         cutLoss: item.cutLoss,
       });
@@ -881,7 +929,7 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
 
   const shortTermPicks = Array.from(shortTermMap.values())
     .sort((a, b) => b.priority - a.priority)
-    .slice(0, 6);
+    .slice(0, 8);
 
   lines.push('');
   lines.push(`[2] PELUANG NAIK 1–2 HARI (PROBABILITAS TINGGI — ${shortTermPicks.length}):`);
@@ -1294,13 +1342,21 @@ export function buildIntraday5mAlertMessage(
     ) {
       continue;
     }
-    if (item.grade !== 'SIAP_SORE' || item.backtestQuality === 'RAWAN_FAKEOUT') continue;
+    if (item.backtestQuality === 'RAWAN_FAKEOUT') continue;
     const prob = item.winProbabilityPct ?? 60;
-    if (prob < regime.minProb) continue;
+    const isStrongSimpati =
+      item.subPattern === 'SIMPATI_GRUP' &&
+      item.score >= 4 &&
+      prob >= Math.max(58, regime.minProb - 4);
+    if (item.grade !== 'SIAP_SORE' && !isStrongSimpati) continue;
+    if (!isStrongSimpati && prob < regime.minProb) continue;
     if (
+      item.subPattern !== 'ESKALASI_BREAKOUT' &&
+      item.subPattern !== 'REVERSAL_SAPU_LANTAI' &&
+      item.subPattern !== 'SIMPATI_GRUP' &&
       item.subPattern !== 'IGNITION_1_2H' &&
       !(item.subPattern === 'KEREK_PELAN' && item.score >= 4) &&
-      !(item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score === 5)
+      !(item.subPattern === 'JENUH_TAMPUNG_SORE' && item.score >= 4)
     ) {
       continue;
     }
@@ -1312,19 +1368,31 @@ export function buildIntraday5mAlertMessage(
         : '';
     const sellFloor = item.sellTriggerPrice ?? item.cutLoss;
     const tag =
-      item.subPattern === 'IGNITION_1_2H'
-        ? `MENYALA · Prob ${prob}% · Vol ${item.volRatio20d.toFixed(1)}x${btSuffix}`
-        : item.subPattern === 'KEREK_PELAN'
-          ? `KEREK PELAN (DEWI) · Kunci ${item.clvHighCount10d ?? 0}/10H · Prob ${prob}%`
-          : `JENUH RSI ${item.rsi14} · Prob ${prob}%${btSuffix}`;
+      item.subPattern === 'ESKALASI_BREAKOUT'
+        ? `ESKALASI ${item.greenStreakDays ?? 2}H · Prob ${prob}% · Vol ${item.volRatio20d.toFixed(1)}x${btSuffix}`
+        : item.subPattern === 'REVERSAL_SAPU_LANTAI'
+          ? `SAPU LANTAI · Prob ${prob}% · Vol ${item.volRatio20d.toFixed(1)}x${btSuffix}`
+          : item.subPattern === 'SIMPATI_GRUP'
+            ? `SIMPATI ${item.sympathyLeaderSymbol ?? 'GRUP'} · Prob ${prob}% · +${item.distToSupportPct.toFixed(1)}% Supp`
+            : item.subPattern === 'IGNITION_1_2H'
+              ? `MENYALA · Prob ${prob}% · Vol ${item.volRatio20d.toFixed(1)}x${btSuffix}`
+              : item.subPattern === 'KEREK_PELAN'
+                ? `KEREK PELAN (DEWI) · Kunci ${item.clvHighCount10d ?? 0}/10H · Prob ${prob}%`
+                : `JENUH/DOJI RSI ${item.rsi14} · Prob ${prob}%${btSuffix}`;
     liveLines.push({
       symbol: item.symbol,
       priority:
-        item.subPattern === 'IGNITION_1_2H'
-          ? 92 + Math.round(prob / 10)
-          : item.subPattern === 'KEREK_PELAN'
-            ? 89 + Math.round(prob / 12)
-            : 84,
+        item.subPattern === 'ESKALASI_BREAKOUT'
+          ? 95 + Math.round(prob / 10)
+          : item.subPattern === 'REVERSAL_SAPU_LANTAI'
+            ? 94 + Math.round(prob / 10)
+            : item.subPattern === 'SIMPATI_GRUP'
+              ? 93 + Math.round(prob / 10)
+              : item.subPattern === 'IGNITION_1_2H'
+                ? 92 + Math.round(prob / 10)
+                : item.subPattern === 'KEREK_PELAN'
+                  ? 89 + Math.round(prob / 12)
+                  : 84,
       text: `- ${item.symbol} (${formatRupiah(item.lastPrice)}, ${item.changePct >= 0 ? '+' : ''}${item.changePct.toFixed(1)}%) [${tag}] | Beli <=${formatRupiah(item.entryAreaMax)} | TP1 ${formatRupiah(item.tp1)} | Jual jika < ${formatRupiah(sellFloor)}`,
     });
   }
@@ -1987,6 +2055,10 @@ export async function executeCronScan(
           cutLoss: p.cutLoss,
           tp1: p.tp1,
           brokerChecklist: p.brokerChecklist,
+          sympathyGroupName: p.sympathyGroupName,
+          sympathyLeaderSymbol: p.sympathyLeaderSymbol,
+          sympathyLeaderChangePct: p.sympathyLeaderChangePct,
+          greenStreakDays: p.greenStreakDays,
         }))
       : undefined,
     disclosureCatalysts: disclosureDiscovery

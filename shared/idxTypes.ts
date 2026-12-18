@@ -596,6 +596,10 @@ export interface CronScanReport {
     cutLoss: number;
     tp1: number;
     brokerChecklist: string;
+    sympathyGroupName?: string | null;
+    sympathyLeaderSymbol?: string | null;
+    sympathyLeaderChangePct?: number | null;
+    greenStreakDays?: number;
   }>;
   disclosureCatalysts?: Array<{
     symbol: string;
@@ -1219,6 +1223,9 @@ export interface StealthBaseRadarResponse {
 export type PreSurgeSubPattern =
   | 'ROKET_BANGUN'
   | 'KEREK_PELAN'
+  | 'ESKALASI_BREAKOUT'
+  | 'REVERSAL_SAPU_LANTAI'
+  | 'SIMPATI_GRUP'
   | 'IGNITION_1_2H'
   | 'VOLUME_DRY_UP'
   | 'JENUH_TAMPUNG_SORE'
@@ -1330,6 +1337,10 @@ export interface PreSurgeCandidate {
   insidersPct: number | null; // % held by controlling insiders (>=50% = tight float like MGLV/JARR/PGUN/CBRE)
   rocketAwakeningVolX: number | null; // Awakening volume surge vs sleeping 20d avg
   rocketDaysSinceAwakening: number | null; // 0 = waking up today, 1..5 = T+1..T+5 holding above awakening Low
+  greenStreakDays: number; // Consecutive green sessions (used for ESKALASI_BREAKOUT Pola RATU/MGLV)
+  sympathyGroupName: string | null; // Conglomerate group name when triggered by SIMPATI_GRUP
+  sympathyLeaderSymbol: string | null; // Breakout sibling/child ticker driving sympathy (e.g. RATU -> RAJA)
+  sympathyLeaderChangePct: number | null;
   fundamentalNote: string;
   // Tight execution plan
   entryAreaMin: number;
@@ -1359,6 +1370,9 @@ export interface PreSurgeRadarResponse {
     watch1530Count: number;
     rocketAwakeningCount: number;
     kerekPelanCount: number;
+    eskalasiBreakoutCount: number;
+    reversalSapuLantaiCount: number;
+    simpatiGrupCount: number;
     ignition12hCount: number;
     volumeDryUpCount: number;
     jenuhTampungCount: number;

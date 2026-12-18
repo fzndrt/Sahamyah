@@ -307,6 +307,9 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
               watch1530Count: audited.grade === 'PANTAU_1530' && !isDistAlarm ? 1 : 0,
               rocketAwakeningCount: audited.subPattern === 'ROKET_BANGUN' ? 1 : 0,
               kerekPelanCount: audited.subPattern === 'KEREK_PELAN' ? 1 : 0,
+              eskalasiBreakoutCount: audited.subPattern === 'ESKALASI_BREAKOUT' ? 1 : 0,
+              reversalSapuLantaiCount: audited.subPattern === 'REVERSAL_SAPU_LANTAI' ? 1 : 0,
+              simpatiGrupCount: audited.subPattern === 'SIMPATI_GRUP' ? 1 : 0,
               ignition12hCount: audited.subPattern === 'IGNITION_1_2H' ? 1 : 0,
               volumeDryUpCount: audited.subPattern === 'VOLUME_DRY_UP' ? 1 : 0,
               jenuhTampungCount: audited.subPattern === 'JENUH_TAMPUNG_SORE' ? 1 : 0,
@@ -339,6 +342,9 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             ).length,
             rocketAwakeningCount: nextList.filter((c) => c.subPattern === 'ROKET_BANGUN').length,
             kerekPelanCount: nextList.filter((c) => c.subPattern === 'KEREK_PELAN').length,
+            eskalasiBreakoutCount: nextList.filter((c) => c.subPattern === 'ESKALASI_BREAKOUT').length,
+            reversalSapuLantaiCount: nextList.filter((c) => c.subPattern === 'REVERSAL_SAPU_LANTAI').length,
+            simpatiGrupCount: nextList.filter((c) => c.subPattern === 'SIMPATI_GRUP').length,
             ignition12hCount: nextList.filter((c) => c.subPattern === 'IGNITION_1_2H').length,
             volumeDryUpCount: nextList.filter((c) => c.subPattern === 'VOLUME_DRY_UP').length,
             jenuhTampungCount: nextList.filter((c) => c.subPattern === 'JENUH_TAMPUNG_SORE').length,
@@ -569,13 +575,14 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
 
           <div>
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Menyala / Kering
+              Eskalasi / Sapu / Grup
             </div>
             <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-700 dark:text-amber-400">
               {data
-                ? data.summary.ignition12hCount +
-                  data.summary.volumeDryUpCount +
-                  data.summary.jenuhTampungCount
+                ? data.summary.eskalasiBreakoutCount +
+                  data.summary.reversalSapuLantaiCount +
+                  data.summary.simpatiGrupCount +
+                  data.summary.ignition12hCount
                 : '—'}
             </div>
           </div>
@@ -605,6 +612,18 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
               label: `Roket Bangun (${data?.summary.rocketAwakeningCount ?? 0})`,
             },
             {
+              id: 'ESKALASI_BREAKOUT' as const,
+              label: `Eskalasi (${data?.summary.eskalasiBreakoutCount ?? 0})`,
+            },
+            {
+              id: 'REVERSAL_SAPU_LANTAI' as const,
+              label: `Sapu Lantai (${data?.summary.reversalSapuLantaiCount ?? 0})`,
+            },
+            {
+              id: 'SIMPATI_GRUP' as const,
+              label: `Simpati Grup (${data?.summary.simpatiGrupCount ?? 0})`,
+            },
+            {
               id: 'KEREK_PELAN' as const,
               label: `Kerek Pelan (${data?.summary.kerekPelanCount ?? 0})`,
             },
@@ -618,7 +637,7 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
             },
             {
               id: 'JENUH_TAMPUNG_SORE' as const,
-              label: `Jenuh Lantai (${data?.summary.jenuhTampungCount ?? 0})`,
+              label: `Jenuh/Doji (${data?.summary.jenuhTampungCount ?? 0})`,
             },
             {
               id: 'ALARM_DISTRIBUSI' as const,
@@ -762,15 +781,21 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                           <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
                             {item.subPattern === 'ALARM_DISTRIBUSI'
                               ? `Distribusi Aktif · Vol ${item.volRatio20d}x · Batas Jual ${formatRp(item.sellTriggerPrice)}`
-                              : item.subPattern === 'KEREK_PELAN'
-                                ? `Kerek Pelan (DEWI) · Kunci High ${item.clvHighCount10d}/10H · EMA10 ${formatRp(item.ema10)}`
-                                : item.subPattern === 'ROKET_BANGUN'
-                                  ? `Roket Bangun (H+${item.rocketDaysSinceAwakening ?? 0}) · Vol ${item.rocketAwakeningVolX ?? item.volRatio20d}x${item.insidersPct !== null ? ` · Insider ${item.insidersPct.toFixed(0)}%` : ''}`
-                                  : item.subPattern === 'IGNITION_1_2H'
-                                    ? `Menyala 1–2H · Vol ${item.volRatio20d}x · RSI ${item.rsi14}`
-                                    : item.subPattern === 'VOLUME_DRY_UP'
-                                      ? `1A · Vol Kering -${item.dryUpPct}% (${item.floorDays}H lantai)`
-                                      : `1B · Jenuh RSI ${item.rsi14} (+${item.distToSupportPct.toFixed(1)}% Supp)`}
+                              : item.subPattern === 'ESKALASI_BREAKOUT'
+                                ? `Eskalasi ${item.greenStreakDays}H Hijau · Vol ${item.volRatio20d}x · CLV ${item.clvPct}%`
+                                : item.subPattern === 'REVERSAL_SAPU_LANTAI'
+                                  ? `Reversal Sapu Lantai · Vol ${item.volRatio20d}x · CLV ${item.clvPct}%`
+                                  : item.subPattern === 'SIMPATI_GRUP'
+                                    ? `Simpati ${item.sympathyLeaderSymbol ?? 'Grup'} (${item.sympathyGroupName ?? 'Grup'}) · +${item.distToSupportPct.toFixed(1)}% Supp`
+                                    : item.subPattern === 'KEREK_PELAN'
+                                      ? `Kerek Pelan (DEWI) · Kunci High ${item.clvHighCount10d}/10H · EMA10 ${formatRp(item.ema10)}`
+                                      : item.subPattern === 'ROKET_BANGUN'
+                                        ? `Roket Bangun (H+${item.rocketDaysSinceAwakening ?? 0}) · Vol ${item.rocketAwakeningVolX ?? item.volRatio20d}x${item.insidersPct !== null ? ` · Insider ${item.insidersPct.toFixed(0)}%` : ''}`
+                                        : item.subPattern === 'IGNITION_1_2H'
+                                          ? `Menyala 1–2H · Vol ${item.volRatio20d}x · RSI ${item.rsi14}`
+                                          : item.subPattern === 'VOLUME_DRY_UP'
+                                            ? `1A · Vol Kering -${item.dryUpPct}% (${item.floorDays}H lantai)`
+                                            : `1B · Jenuh/Doji RSI ${item.rsi14} (Dry -${item.dryUpPct}%)`}
                           </div>
                         </div>
 
@@ -920,36 +945,52 @@ export function PreSurgeRadarView({ onInspectSymbol }: PreSurgeRadarViewProps) {
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       {activeCandidate.subPattern === 'ROKET_BANGUN'
                         ? 'Ledakan Bangun'
-                        : activeCandidate.subPattern === 'KEREK_PELAN'
-                          ? 'Kunci Closing 10H'
-                          : activeCandidate.subPattern === 'ALARM_DISTRIBUSI'
-                            ? 'Vol Churning / CLV'
-                            : activeCandidate.subPattern === 'IGNITION_1_2H'
-                              ? 'Lonjakan Vol vs 20H'
-                              : 'Susut Vol vs Puncak'}
+                        : activeCandidate.subPattern === 'ESKALASI_BREAKOUT'
+                          ? 'Eskalasi & Vol 20H'
+                          : activeCandidate.subPattern === 'REVERSAL_SAPU_LANTAI'
+                            ? 'Sapu Lantai Vol / CLV'
+                            : activeCandidate.subPattern === 'SIMPATI_GRUP'
+                              ? 'Pemicu Grup Konglomerat'
+                              : activeCandidate.subPattern === 'KEREK_PELAN'
+                                ? 'Kunci Closing 10H'
+                                : activeCandidate.subPattern === 'ALARM_DISTRIBUSI'
+                                  ? 'Vol Churning / CLV'
+                                  : activeCandidate.subPattern === 'IGNITION_1_2H'
+                                    ? 'Lonjakan Vol vs 20H'
+                                    : 'Susut Vol vs Puncak'}
                     </div>
                     <div
                       className={`font-mono text-sm font-bold tabular-nums ${
                         activeCandidate.subPattern === 'ALARM_DISTRIBUSI'
                           ? 'text-red-600 dark:text-red-400'
-                          : activeCandidate.subPattern === 'KEREK_PELAN'
-                            ? 'text-teal-700 dark:text-teal-400'
-                            : activeCandidate.subPattern === 'ROKET_BANGUN'
-                              ? 'text-violet-700 dark:text-violet-400'
-                              : activeCandidate.subPattern === 'IGNITION_1_2H'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-amber-700 dark:text-amber-400'
+                          : activeCandidate.subPattern === 'ESKALASI_BREAKOUT' ||
+                              activeCandidate.subPattern === 'REVERSAL_SAPU_LANTAI' ||
+                              activeCandidate.subPattern === 'IGNITION_1_2H'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : activeCandidate.subPattern === 'SIMPATI_GRUP'
+                              ? 'text-blue-700 dark:text-blue-400'
+                              : activeCandidate.subPattern === 'KEREK_PELAN'
+                                ? 'text-teal-700 dark:text-teal-400'
+                                : activeCandidate.subPattern === 'ROKET_BANGUN'
+                                  ? 'text-violet-700 dark:text-violet-400'
+                                  : 'text-amber-700 dark:text-amber-400'
                       }`}
                     >
                       {activeCandidate.subPattern === 'ROKET_BANGUN'
                         ? `${activeCandidate.rocketAwakeningVolX ?? activeCandidate.volRatio20d}x (H+${activeCandidate.rocketDaysSinceAwakening ?? 0})`
-                        : activeCandidate.subPattern === 'KEREK_PELAN'
-                          ? `${activeCandidate.clvHighCount10d}/10 sesi · CLV ${activeCandidate.clvPct}%`
-                          : activeCandidate.subPattern === 'ALARM_DISTRIBUSI'
+                        : activeCandidate.subPattern === 'ESKALASI_BREAKOUT'
+                          ? `${activeCandidate.greenStreakDays}H Hijau · ${activeCandidate.volRatio20d}x`
+                          : activeCandidate.subPattern === 'REVERSAL_SAPU_LANTAI'
                             ? `${activeCandidate.volRatio20d}x · CLV ${activeCandidate.clvPct}%`
-                            : activeCandidate.subPattern === 'IGNITION_1_2H'
-                              ? `${activeCandidate.volRatio20d}x (Segar)`
-                              : `-${activeCandidate.dryUpPct}% (${activeCandidate.volRatio20d}x 20H)`}
+                            : activeCandidate.subPattern === 'SIMPATI_GRUP'
+                              ? `${activeCandidate.sympathyLeaderSymbol ?? '-'} (${(activeCandidate.sympathyLeaderChangePct ?? 0) >= 0 ? '+' : ''}${(activeCandidate.sympathyLeaderChangePct ?? 0).toFixed(1)}%)`
+                              : activeCandidate.subPattern === 'KEREK_PELAN'
+                                ? `${activeCandidate.clvHighCount10d}/10 sesi · CLV ${activeCandidate.clvPct}%`
+                                : activeCandidate.subPattern === 'ALARM_DISTRIBUSI'
+                                  ? `${activeCandidate.volRatio20d}x · CLV ${activeCandidate.clvPct}%`
+                                  : activeCandidate.subPattern === 'IGNITION_1_2H'
+                                    ? `${activeCandidate.volRatio20d}x (Segar)`
+                                    : `-${activeCandidate.dryUpPct}% (${activeCandidate.volRatio20d}x 20H)`}
                     </div>
                   </div>
                   <div>
