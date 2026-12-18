@@ -6,6 +6,7 @@ import type {
   Candle,
   ConfluenceCheck,
   CorporateCatalystType,
+  MultiWaveStage,
 } from './idxTypes.ts';
 import { IDX_SYMBOL_MAP, normalizeIdxSymbol, roundToBeiTick } from './idxUniverse.ts';
 
@@ -100,7 +101,105 @@ const ACQ_DISCOVERY_QUERIES = [
   '("penawaran tender wajib" OR "tender offer" OR "negosiasi akuisisi") saham BEI when:45d',
   '("akuisisi" OR "caplok") ("pengendali" OR "mayoritas") saham Tbk BEI when:35d',
   '("rights issue" OR "PMTHMETD" OR "private placement") ("investor strategis" OR "pengendali") saham BEI when:45d',
+  '("rights issue" OR "PMHMETD" OR "inbreng" OR "injeksi aset") ("lahan" OR "proyek" OR "tambang" OR "energi" OR "data center" OR "pengendali") saham BEI when:60d',
+  '("Aguan" OR "Salim" OR "Prajogo" OR "Hapsoro" OR "Bakrie" OR "Boy Thohir" OR "Sinar Mas" OR "Djarum" OR "Saratoga") ("akuisisi" OR "pengendali" OR "rights issue" OR "backdoor" OR "caplok") saham BEI when:60d',
 ];
+
+const CONGLOMERATE_RULES: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\b(aguan|agung\s+sedayu|pik\s*2|pantai\s+indah\s+kapuk|multi\s+artha\s+pratama)\b/i, label: 'Grup Agung Sedayu (Aguan)' },
+  { pattern: /\b(salim|anthoni\s+salim|indofood|indomobil|dci\s+indonesia)\b/i, label: 'Grup Salim' },
+  { pattern: /\b(prajogo\s+pangestu|barito\s+pacific|chandra\s+asri|petrindo)\b/i, label: 'Grup Barito (Prajogo)' },
+  { pattern: /\b(happy\s+hapsoro|hapsoro|rukun\s+raharja|basis\s+utama|sanurhasta)\b/i, label: 'Grup Happy Hapsoro' },
+  { pattern: /\b(boy\s+thohir|garibaldi\s+thohir|alamtri|adaro|saratoga|edwin\s+soeryadjaya|triputra)\b/i, label: 'Grup Boy Thohir / Saratoga' },
+  { pattern: /\b(sinar\s+mas|widjaja|dian\s+swastatika)\b/i, label: 'Grup Sinar Mas' },
+  { pattern: /\b(djarum|hartono|dwimuria)\b/i, label: 'Grup Djarum' },
+  { pattern: /\b(bakrie|aburizal|anindya\s+bakrie|bumi\s+resources|daruma)\b/i, label: 'Grup Bakrie' },
+  { pattern: /\b(lippo|riady|multipolar)\b/i, label: 'Grup Lippo' },
+  { pattern: /\b(low\s+tuck\s+kwong|bayan\s+resources|harita|lim\s+hariyanto|medco|panigoro|indika|emtek|astra\s+international)\b/i, label: 'Grup Konglomerat Nasional' },
+  { pattern: /\b(danantara|pertamina|mind\s+id|telkom|pln|bumn)\b/i, label: 'Grup BUMN / Danantara' },
+  { pattern: /\b(temasek|gic|mitsubishi|sumitomo|mufg|kookmin|posco|china\s+merchants|investor\s+asing|investor\s+strategis\s+global|singapura|jepang|korea|uea|abu\s+dhabi)\b/i, label: 'Investor Strategis Global' },
+];
+
+const ASSET_INJECTION_REGEX =
+  /rights\s+issue|pmhmetd|pmthmetd|private\s+placement|inbreng|injeksi\s+aset|suntik\s+aset|akuisisi\s+(?:lahan|tambang|proyek|anak\s+usaha|pembangkit|kapal|data\s+center)|landbank|ubah\s+kegiatan\s+usaha|ganti\s+nama|backdoor\s*listing/i;
+
+function detectConglomerateGroup(text: string): string | null {
+  for (const rule of CONGLOMERATE_RULES) {
+    if (rule.pattern.test(text)) return rule.label;
+  }
+  return null;
+}
+
+interface WeeklyMultiWaveMetrics {
+  weeklyEma20: number;
+  weeksAboveWeeklyEma20: number;
+  baseOnBaseDetected: boolean;
+  recentBaseRangePct: number;
+}
+
+function analyzeWeeklyBaseOnBase(
+  bars: RawDailyBar[],
+  gainFrom52wLowPct: number,
+  drawdownFrom52wHighPct: number
+): WeeklyMultiWaveMetrics {
+  // Aggregate daily bars into weekly bars (Mon-Sun bucket)
+  const weeklyMap = new Map<string, RawDailyBar>();
+  for (const b of bars) {
+    const dt = new Date(`${b.date}T00:00:00Z`);
+    const day = dt.getUTCDay();
+    const diffToMon = (day + 6) % 7;
+    dt.setUTCDate(dt.getUTCDate() - diffToMon);
+    const weekKey = dt.toISOString().slice(0, 10);
+    const prev = weeklyMap.get(weekKey);
+    if (!prev) {
+      weeklyMap.set(weekKey, { ...b, date: weekKey });
+    } else {
+      prev.high = Math.max(prev.high, b.high);
+      prev.low = Math.min(prev.low, b.low);
+      prev.close = b.close;
+      prev.volume += b.volume;
+    }
+  }
+
+  const weeklyBars = Array.from(weeklyMap.values());
+  const wCloses = weeklyBars.map((w) => w.close);
+  const wEma20Arr = calcEmaSeries(wCloses, 20);
+  const lastW = weeklyBars[weeklyBars.length - 1];
+  const lastWEma20 = wEma20Arr[weeklyBars.length - 1] ?? lastW?.close ?? 0;
+
+  let weeksAboveWeeklyEma20 = 0;
+  for (let i = weeklyBars.length - 1; i >= 0; i--) {
+    const e20 = wEma20Arr[i];
+    if (e20 === null) break;
+    if (weeklyBars[i].close >= e20 * 0.985) {
+      weeksAboveWeeklyEma20++;
+    } else {
+      break;
+    }
+  }
+
+  // Base-on-Base check: after Wave 1 (+35% off 52W low), price holds elevated shelf above Weekly EMA20 >= 3 weeks
+  // without collapsing > -30% from 52W High and recent 5-week range stays controlled (<= 42%)
+  const last5w = weeklyBars.slice(-5);
+  const high5w = last5w.length > 0 ? Math.max(...last5w.map((w) => w.high)) : lastW?.high ?? 1;
+  const low5w = last5w.length > 0 ? Math.min(...last5w.map((w) => w.low)) : lastW?.low ?? 1;
+  const recentBaseRangePct = low5w > 0 ? Number((((high5w - low5w) / low5w) * 100).toFixed(1)) : 0;
+
+  const baseOnBaseDetected =
+    weeklyBars.length >= 22 &&
+    gainFrom52wLowPct >= 35 &&
+    drawdownFrom52wHighPct >= -30 &&
+    weeksAboveWeeklyEma20 >= 3 &&
+    recentBaseRangePct <= 42 &&
+    (lastW?.close ?? 0) >= lastWEma20 * 0.985;
+
+  return {
+    weeklyEma20: Math.round(lastWEma20),
+    weeksAboveWeeklyEma20,
+    baseOnBaseDetected,
+    recentBaseRangePct,
+  };
+}
 
 function decodeXmlEntities(text: string): string {
   return text
@@ -611,6 +710,70 @@ function evaluateAcquisitionCandidate(
 
   const trailingStopEma20 = roundToBeiTick(ema20 * 0.985, 'floor');
 
+  // --- Detektor Berjilid (Pola PANI: Pengendali Besar + Siklus Injeksi Aset + Base-on-Base Mingguan) ---
+  const combinedCorpus = `${symbol} ${known?.name ?? longName ?? ''} ${newsItems
+    .slice(0, 5)
+    .map((n) => n.title)
+    .join(' | ')}`;
+  const conglomerateGroup = detectConglomerateGroup(combinedCorpus);
+  const hasAssetInjectionCycle =
+    ASSET_INJECTION_REGEX.test(combinedCorpus) ||
+    catalystType === 'BACKDOOR_TRANSFORMASI' ||
+    catalystType === 'RIGHTS_ISSUE_STRATEGIS';
+
+  const weeklyMetrics = analyzeWeeklyBaseOnBase(bars, gainFrom52wLowPct, drawdownFrom52wHighPct);
+  const tightPaniFloatOk =
+    meta.insiderPct !== null
+      ? meta.insiderPct >= 60 || (meta.insiderPct >= 50 && (marketCapTrillionIdr ?? 99) <= 10)
+      : (marketCapTrillionIdr ?? 99) <= 5;
+  const healthyMultiWavePhase =
+    !isCancelledOrDelayed &&
+    !isDelistingOrGoPrivate &&
+    phase !== 'DISTRIBUSI_PASCA_PUNCAK';
+
+  const paniPillars = [
+    conglomerateGroup !== null ||
+      catalystType === 'BACKDOOR_TRANSFORMASI' ||
+      catalystType === 'AKUISISI_PENGENDALI',
+    hasAssetInjectionCycle,
+    tightPaniFloatOk,
+    weeklyMetrics.weeksAboveWeeklyEma20 >= 3 && last.close >= weeklyMetrics.weeklyEma20 * 0.985,
+    healthyMultiWavePhase && (accumVolumeOk || trendStructureOk),
+  ];
+  const paniScore = paniPillars.filter(Boolean).length;
+
+  let multiWaveStage: MultiWaveStage = 'BELUM_BERJILID';
+  let multiWaveStageLabel = 'Belum Masuk Pola Berjilid';
+  let paniSummary = 'Belum memenuhi struktur berjilid (pengendali besar / injeksi aset / base mingguan).';
+
+  if (healthyMultiWavePhase) {
+    if (
+      weeklyMetrics.baseOnBaseDetected &&
+      paniScore >= 4 &&
+      gainFrom52wLowPct >= 140 &&
+      hasAssetInjectionCycle
+    ) {
+      multiWaveStage = 'JILID_3_EKSPANSI_ASET';
+      multiWaveStageLabel = 'Jilid 3 · Ekspansi Aset & Base Tinggi';
+      paniSummary = `${conglomerateGroup ?? 'Pengendali Aktif'} + siklus injeksi aset bertahan ${weeklyMetrics.weeksAboveWeeklyEma20} minggu di atas EMA20W Rp ${weeklyMetrics.weeklyEma20.toLocaleString('id-ID')} (rentang base ${weeklyMetrics.recentBaseRangePct}%).`;
+    } else if (weeklyMetrics.baseOnBaseDetected && paniScore >= 3) {
+      multiWaveStage = 'JILID_2_BASE_ON_BASE';
+      multiWaveStageLabel = 'Jilid 2 · Base-on-Base Mingguan (Titik Emas)';
+      paniSummary = `Pasca-Jilid 1 (+${gainFrom52wLowPct.toFixed(0)}% dr 52W Low), harga konsolidasi sehat ${weeklyMetrics.weeksAboveWeeklyEma20} minggu di atas EMA20W Rp ${weeklyMetrics.weeklyEma20.toLocaleString('id-ID')}${conglomerateGroup ? ` · ${conglomerateGroup}` : ''}${hasAssetInjectionCycle ? ' · Siklus Rights Issue/Injeksi Aset' : ''}.`;
+    } else if (
+      paniScore >= 3 &&
+      (conglomerateGroup !== null ||
+        catalystType === 'BACKDOOR_TRANSFORMASI' ||
+        (hasAssetInjectionCycle && tightPaniFloatOk))
+    ) {
+      multiWaveStage = 'JILID_1_PENGENDALI_MASUK';
+      multiWaveStageLabel = 'Jilid 1 · Awal Pengendali & Injeksi Aset';
+      paniSummary = `${conglomerateGroup ?? catalystLabel}${hasAssetInjectionCycle ? ' + rencana injeksi aset/Rights Issue' : ''} dengan float ketat${meta.insiderPct !== null ? ` (Insider ${meta.insiderPct.toFixed(0)}%)` : ''} — pantau pembentukan base di atas EMA20W Rp ${weeklyMetrics.weeklyEma20.toLocaleString('id-ID')}.`;
+    }
+  }
+
+  const isMultiWavePaniCandidate = multiWaveStage !== 'BELUM_BERJILID';
+
   const candles: Candle[] = bars.slice(-90).map((b, idx, arr) => {
     const offset = bars.length - arr.length + idx;
     return {
@@ -658,6 +821,16 @@ function evaluateAcquisitionCandidate(
     headline,
     riskWarning,
     trailingStopEma20,
+    isMultiWavePaniCandidate,
+    multiWaveStage,
+    multiWaveStageLabel,
+    conglomerateGroup,
+    hasAssetInjectionCycle,
+    weeklyEma20: weeklyMetrics.weeklyEma20,
+    weeksAboveWeeklyEma20: weeklyMetrics.weeksAboveWeeklyEma20,
+    baseOnBaseDetected: weeklyMetrics.baseOnBaseDetected,
+    paniScore,
+    paniSummary,
     newsCount: newsItems.length,
     latestNews: newsItems.slice(0, 4),
     candles,
@@ -731,17 +904,17 @@ export async function discoverAcquisitionCandidates(
       }
     }
 
-    // Prioritize top 16 tickers by news frequency & catalyst strength to keep scan < 3 seconds
+    // Prioritize top 20 tickers by news frequency & catalyst strength to keep scan fast
     const topTickers = Array.from(tickerNewsMap.entries())
       .sort((a, b) => {
         if (b[1].bestWeight !== a[1].bestWeight) return b[1].bestWeight - a[1].bestWeight;
         return b[1].items.length - a[1].items.length;
       })
-      .slice(0, 16);
+      .slice(0, 20);
 
     const candidates: AcquisitionCandidate[] = [];
-    for (let i = 0; i < topTickers.length; i += 8) {
-      const batch = topTickers.slice(i, i + 8);
+    for (let i = 0; i < topTickers.length; i += 10) {
+      const batch = topTickers.slice(i, i + 10);
       const settled = await Promise.all(
         batch.map(async ([symbol, newsData]) => {
           const [daily, meta] = await Promise.all([
@@ -778,6 +951,7 @@ export async function discoverAcquisitionCandidates(
     candidates.sort((a, b) => {
       const pDiff = phaseRank[b.phase] - phaseRank[a.phase];
       if (pDiff !== 0) return pDiff;
+      if (b.paniScore !== a.paniScore) return b.paniScore - a.paniScore;
       if (b.score !== a.score) return b.score - a.score;
       return b.volExpansionRatio - a.volExpansionRatio;
     });
@@ -795,6 +969,7 @@ export async function discoverAcquisitionCandidates(
           (c) =>
             c.phase === 'SUDAH_TERLAMBAT_EUFORIA' || c.phase === 'DISTRIBUSI_PASCA_PUNCAK'
         ).length,
+        multiWavePaniCount: candidates.filter((c) => c.isMultiWavePaniCandidate).length,
       },
       candidates,
     };
@@ -819,6 +994,7 @@ export async function discoverAcquisitionCandidates(
         earlyPhaseCount: 0,
         confirmationPhaseCount: 0,
         lateOrDistributionCount: 0,
+        multiWavePaniCount: 0,
       },
       candidates: [],
     };

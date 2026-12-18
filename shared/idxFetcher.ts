@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { discoverAcquisitionCandidates } from './idxAcquisitionRadar.ts';
 import { scanIntradayDayTrade } from './idxDayTrade.ts';
+import { scanDisclosureImpactRadar } from './idxDisclosureRadar.ts';
 import { fetchSingleFundamental, fetchUniverseFundamentals } from './idxFundamentals.ts';
+import { scanHundredXRadar } from './idxHundredXRadar.ts';
 import { analyzeIndex, analyzeStock, type RawOhlcv } from './idxIndicators.ts';
 import { analyzeHistoricalIpo } from './idxIpo.ts';
 import { discoverAndAnalyzeIpos } from './idxIpoRadar.ts';
@@ -897,6 +899,45 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   }
 
   // =========================================================================
+  // [2B] KATALIS KETERBUKAAN INFORMASI — PENGGEREK HARGA (TERSARING OTOMATIS)
+  // =========================================================================
+  const disclosureDrivers = (report.disclosureCatalysts ?? [])
+    .filter((d) => d.verdict === 'KATALIS_PENGGEREK')
+    .slice(0, 5);
+  lines.push('');
+  lines.push(`[2B] KATALIS KETERBUKAAN INFORMASI — PENGGEREK HARGA (${disclosureDrivers.length}):`);
+  if (disclosureDrivers.length > 0) {
+    disclosureDrivers.forEach((d) => {
+      const lotCost = formatRupiah(d.lastPrice * 100);
+      const budgetTag = d.lastPrice <= 3000 ? ' | <2Jt' : '';
+      const txPart = d.transactionValueText
+        ? d.txToMarketCapPct !== null
+          ? ` · Nilai ${d.transactionValueText} (${d.txToMarketCapPct}% MCap)`
+          : ` · Nilai ${d.transactionValueText}`
+        : '';
+      const gapPart =
+        d.exerciseOrTenderPrice !== null && d.priceGapVsMarketPct !== null
+          ? ` · Harga Patokan ${formatRupiah(d.exerciseOrTenderPrice)} (${d.priceGapVsMarketPct >= 0 ? '+' : ''}${d.priceGapVsMarketPct}%)`
+          : '';
+      const uopPart =
+        d.useOfProceeds === 'EKSPANSI_PRODUKTIF' ? ' · Dana: Ekspansi Aset' : '';
+      const partyPart = d.counterparty ? ` · ${d.counterparty}` : '';
+      const pricedTag =
+        d.pricedInStatus === 'BELUM_PRICED_IN'
+          ? `Belum Priced-In (5H ${d.ret5dPct >= 0 ? '+' : ''}${d.ret5dPct}%)`
+          : d.pricedInStatus === 'RAWAN_SELL_ON_NEWS'
+            ? `WASPADA Sell on News (5H +${d.ret5dPct}%)`
+            : `5H ${d.ret5dPct >= 0 ? '+' : ''}${d.ret5dPct}%`;
+      lines.push(
+        `- ${d.symbol} (${formatRupiah(d.lastPrice)} · ${lotCost}/lot, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${d.categoryLabel} · Skor ${d.impactScore}/100${budgetTag}]${txPart}${gapPart}${uopPart}${partyPart} · ${pricedTag}`
+      );
+    });
+    lines.push('  Filter Ketat: Hanya keterbukaan berdampak besar (>20% MCap, MTO/Buyback di atas pasar, atau RI ekspansi aset); dokumen rutin & RI bayar utang otomatis dibuang.');
+  } else {
+    lines.push('- Belum ada keterbukaan informasi baru berdampak tinggi (penggerek harga) yang lolos saringan ketat saat ini.');
+  }
+
+  // =========================================================================
   // [3] JANGKA PANJANG — FUNDAMENTAL & BACKDOOR (DISATUKAN & DEDUPLIKASI)
   // =========================================================================
   interface LongTermPick {
@@ -985,8 +1026,27 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     }
   }
 
-  // 2d. Akuisisi / Backdoor Korporasi (hanya FASE_AWAL_AKUMULASI atau FASE_KONFIRMASI_TREN)
+  // 2d. Calon Berjilid — Pola PANI (Pengendali Besar & Base-on-Base Jilid 2/3) — dipisah ke sub-judul tersendiri [3B]
+  const paniWaveOrder: Record<string, number> = {
+    JILID_2_BASE_ON_BASE: 3,
+    JILID_1_PENGENDALI_MASUK: 2,
+    JILID_3_EKSPANSI_ASET: 1,
+  };
+  const paniMultiWavePicks = (report.acquisitionRadar ?? [])
+    .filter((item) => item.isMultiWavePaniCandidate)
+    .sort((a, b) => {
+      const wDiff =
+        (paniWaveOrder[b.multiWaveStage ?? ''] ?? 0) -
+        (paniWaveOrder[a.multiWaveStage ?? ''] ?? 0);
+      if (wDiff !== 0) return wDiff;
+      return (b.paniScore ?? 0) - (a.paniScore ?? 0);
+    })
+    .slice(0, 4);
+  const paniSymbols = new Set(paniMultiWavePicks.map((p) => p.symbol));
+
+  // 2e. Akuisisi / Backdoor Korporasi Umum (hanya FASE_AWAL_AKUMULASI atau FASE_KONFIRMASI_TREN, tanpa duplikasi [3B])
   for (const item of report.acquisitionRadar ?? []) {
+    if (paniSymbols.has(item.symbol)) continue;
     if (item.phase !== 'FASE_AWAL_AKUMULASI' && item.phase !== 'FASE_KONFIRMASI_TREN') continue;
     mergeLongTerm({
       symbol: item.symbol,
@@ -1018,6 +1078,70 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     lines.push('  Strategi: Cicil bertahap (3 termin). Porsi utama di [FUNDAMENTAL], porsi kecil terukur di [BACKDOOR] dengan trailing EMA20.');
   } else {
     lines.push('- Belum ada emiten jangka panjang fundamental/backdoor terkonfirmasi minggu ini.');
+  }
+
+  // =========================================================================
+  // [3B] SUB-JUDUL KHUSUS: CALON BERJILID — POLA PANI (KONGLOMERAT & JILID 2)
+  // =========================================================================
+  lines.push('');
+  lines.push(`[3B] CALON BERJILID — POLA PANI (PENGENDALI BESAR & JILID 2) (${paniMultiWavePicks.length}):`);
+  if (paniMultiWavePicks.length > 0) {
+    paniMultiWavePicks.forEach((item) => {
+      const lotCost = formatRupiah(item.lastPrice * 100);
+      const budgetTag = item.lastPrice <= 3000 ? ' | <2Jt' : '';
+      const waveShort =
+        item.multiWaveStage === 'JILID_2_BASE_ON_BASE'
+          ? 'Jilid 2 Base-on-Base'
+          : item.multiWaveStage === 'JILID_3_EKSPANSI_ASET'
+            ? 'Jilid 3 Ekspansi Aset'
+            : 'Jilid 1 Pengendali Masuk';
+      const groupTag = item.conglomerateGroup ? ` · ${item.conglomerateGroup}` : '';
+      const injTag = item.hasAssetInjectionCycle ? ' · Injeksi/RI' : '';
+      const insiderTag =
+        item.insiderPct !== null ? ` · Insider ${item.insiderPct.toFixed(0)}%` : '';
+      const emaW = item.weeklyEma20 ?? item.ema20;
+      const weeksW = item.weeksAboveWeeklyEma20 ?? 0;
+      lines.push(
+        `- ${item.symbol} (${formatRupiah(item.lastPrice)} · ${lotCost}/lot${budgetTag}) [${waveShort}${groupTag} · Skor PANI ${item.paniScore ?? 3}/5]${injTag}${insiderTag} · ${weeksW}M > EMA20W | Trail EMA20W ${formatRupiah(emaW)}`
+      );
+    });
+    lines.push('  Strategi Berjilid: Cicil saat Base-on-Base tenang di dekat EMA20 Mingguan, kawal antar-jilid dengan Trailing Stop EMA20 Mingguan.');
+  } else {
+    lines.push('- Belum ada calon berjilid Pola PANI (pengendali besar / base-on-base Jilid 2) terkonfirmasi saat ini.');
+  }
+
+  // =========================================================================
+  // [3C] JUDUL TAMBAHAN KHUSUS: RADAR PEMBURU 100X — MICRO-CAP TRANSFORMASI
+  // =========================================================================
+  const hundredXPicks = (report.hundredXRadar ?? [])
+    .filter((h) => h.verdict === 'KANDIDAT_EMAS_100X' || h.verdict === 'RADAR_DINI_100X')
+    .slice(0, 4);
+  lines.push('');
+  lines.push(
+    `[3C] RADAR PEMBURU 100X — MICRO-CAP TRANSFORMASI & INJEKSI ASET (${hundredXPicks.length}):`
+  );
+  if (hundredXPicks.length > 0) {
+    hundredXPicks.forEach((h) => {
+      const lotCost = formatRupiah(h.lastPrice * 100);
+      const budgetTag = h.lastPrice <= 3000 ? ' | <2Jt' : '';
+      const tierTag = h.verdict === 'KANDIDAT_EMAS_100X' ? 'KANDIDAT EMAS' : 'RADAR DINI';
+      const mcapTag =
+        h.marketCapTrillionIdr !== null ? `MCap Rp ${h.marketCapTrillionIdr}T` : 'MCap Kecil';
+      const insTag = h.insiderPct !== null ? ` · Insider ${h.insiderPct.toFixed(0)}%` : '';
+      const backerTag = h.conglomerateOrInvestor ? ` · ${h.conglomerateOrInvestor}` : '';
+      const txTag = h.txToMarketCapPct !== null ? ` · Aset/Kontrak ${h.txToMarketCapPct}% MCap` : '';
+      const themeTag = h.themeSector ? ` · ${h.themeSector}` : '';
+      lines.push(
+        `- ${h.symbol} (${formatRupiah(h.lastPrice)} · ${lotCost}/lot${budgetTag}) [${tierTag} · Skor 100X ${h.score100x}/100] · ${mcapTag}${insTag}${backerTag}${txTag}${themeTag} | Dalam: ${h.internalSummary} | Trail EMA20W ${formatRupiah(h.trailingEma20w)}`
+      );
+    });
+    lines.push(
+      '  Strategi Barbell 100X: Alokasi maks 15–20% total portofolio (maks 5%/emiten), cicil bertahap di dekat EMA20 Mingguan, tahan multi-jilid selama pengendali/injeksi aset berjalan.'
+    );
+  } else {
+    lines.push(
+      '- Belum ada micro-cap transformasi yang memenuhi syarat ketat dalam+luar (MCap kecil + pengendali/injeksi aset + barang terkunci) saat ini.'
+    );
   }
 
   // =========================================================================
@@ -1219,14 +1343,65 @@ export function buildIntraday5mAlertMessage(
     });
   }
 
-  if (sellAlarmLines.length === 0 && rocketLines.length === 0 && liveLines.length === 0) {
+  const disclosureBreakLines: string[] = [];
+  for (const d of report.disclosureCatalysts ?? []) {
+    if (
+      d.verdict !== 'KATALIS_PENGGEREK' ||
+      d.impactScore < 72 ||
+      d.pricedInStatus !== 'BELUM_PRICED_IN'
+    ) {
+      continue;
+    }
+    if (seen.has(d.symbol)) continue;
+    seen.add(d.symbol);
+    const txInfo = d.transactionValueText
+      ? d.txToMarketCapPct !== null
+        ? ` · ${d.transactionValueText} (${d.txToMarketCapPct}% MCap)`
+        : ` · ${d.transactionValueText}`
+      : '';
+    const gapInfo =
+      d.exerciseOrTenderPrice !== null && d.priceGapVsMarketPct !== null
+        ? ` · Patokan ${formatRupiah(d.exerciseOrTenderPrice)} (${d.priceGapVsMarketPct >= 0 ? '+' : ''}${d.priceGapVsMarketPct}%)`
+        : '';
+    disclosureBreakLines.push(
+      `- ${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${d.categoryLabel} · Skor ${d.impactScore}]${txInfo}${gapInfo} · Belum Priced-In`
+    );
+  }
+
+  const hundredXGoldenLines: string[] = [];
+  for (const h of report.hundredXRadar ?? []) {
+    if (
+      h.verdict !== 'KANDIDAT_EMAS_100X' ||
+      h.score100x < 74 ||
+      h.gainFrom52wLowPct > 130
+    ) {
+      continue;
+    }
+    if (seen.has(h.symbol)) continue;
+    seen.add(h.symbol);
+    const mcapPart =
+      h.marketCapTrillionIdr !== null ? `MCap Rp ${h.marketCapTrillionIdr}T` : 'Micro-Cap';
+    const backerPart = h.conglomerateOrInvestor ? ` · ${h.conglomerateOrInvestor}` : '';
+    const txPart = h.txToMarketCapPct !== null ? ` · ${h.txToMarketCapPct}% MCap` : '';
+    hundredXGoldenLines.push(
+      `- ${h.symbol} (${formatRupiah(h.lastPrice)}, ${h.changePct >= 0 ? '+' : ''}${h.changePct.toFixed(1)}%) [PEMBURU 100X · Skor ${h.score100x}] ${mcapPart}${backerPart}${txPart} · Trail EMA20W ${formatRupiah(h.trailingEma20w)}`
+    );
+  }
+
+  if (
+    sellAlarmLines.length === 0 &&
+    rocketLines.length === 0 &&
+    liveLines.length === 0 &&
+    disclosureBreakLines.length === 0 &&
+    hundredXGoldenLines.length === 0
+  ) {
     return null; // Stay completely silent when no genuinely strong signal is firing
   }
 
   liveLines.sort((a, b) => b.priority - a.priority);
 
   const lines: string[] = [];
-  lines.push(`PILAR IDX — ALERT LIVE HARIAN, ROKET BANGUN & ALARM JUAL`);
+  lines.push(`PILAR IDX — ALERT LIVE HARIAN, KETERBUKAAN PENGGEREK & ALARM JUAL`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
@@ -1241,6 +1416,19 @@ export function buildIntraday5mAlertMessage(
     lines.push(`[ALARM JUAL — INDIKASI DISTRIBUSI (${Math.min(sellAlarmLines.length, 3)})]:`);
     sellAlarmLines.slice(0, 3).forEach((t) => lines.push(t));
     lines.push('  Aksi Wajib: Jika Anda pegang saham di atas, amankan profit / cut loss segera sebelum antrean Bid dicabut (ARB).');
+  }
+  if (disclosureBreakLines.length > 0) {
+    lines.push('');
+    lines.push(`[KATALIS KETERBUKAAN PENGGEREK HARGA (${Math.min(disclosureBreakLines.length, 3)})]:`);
+    disclosureBreakLines.slice(0, 3).forEach((t) => lines.push(t));
+  }
+  if (hundredXGoldenLines.length > 0) {
+    lines.push('');
+    lines.push(
+      `[RADAR PEMBURU 100X — KESEMPATAN DINI MICRO-CAP (${Math.min(hundredXGoldenLines.length, 2)})]:`
+    );
+    hundredXGoldenLines.slice(0, 2).forEach((t) => lines.push(t));
+    lines.push('  Barbell 100X: Porsi maks 5%/emiten, cicil dekat EMA20 Mingguan, pantau eksekusi korporasi.');
   }
   if (rocketLines.length > 0) {
     lines.push('');
@@ -1452,13 +1640,15 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  const [scan, ipoDiscovery, dayTradeScan, acqDiscovery, preSurgeDiscovery] = await Promise.all([
-    scanIdxMarket({ forceRefresh: forceDaily }),
-    mode === 'full' ? discoverAndAnalyzeIpos(forceDaily).catch(() => null) : Promise.resolve(null),
-    scanIntradayDayTrade(true).catch(() => null),
-    mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
-    scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
-  ]);
+  const [scan, ipoDiscovery, dayTradeScan, acqDiscovery, preSurgeDiscovery, disclosureDiscovery] =
+    await Promise.all([
+      scanIdxMarket({ forceRefresh: forceDaily }),
+      mode === 'full' ? discoverAndAnalyzeIpos(forceDaily).catch(() => null) : Promise.resolve(null),
+      scanIntradayDayTrade(true).catch(() => null),
+      mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
+      scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
+      scanDisclosureImpactRadar(mode === 'full' && forceDaily).catch(() => null),
+    ]);
 
   const stealthDiscovery =
     mode === 'full'
@@ -1467,6 +1657,13 @@ export async function executeCronScan(
           (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
         ).catch(() => null)
       : null;
+
+  const hundredXDiscovery = await scanHundredXRadar({
+    forceRefresh: mode === 'full' && forceDaily,
+    disclosureData: disclosureDiscovery,
+    acquisitionData: acqDiscovery,
+    stealthData: stealthDiscovery,
+  }).catch(() => null);
 
   const buySetups = scan.stocks
     .filter((s) => s.signal === 'SETUP_BELI')
@@ -1692,7 +1889,7 @@ export async function executeCronScan(
         }
       : undefined,
     acquisitionRadar: acqDiscovery
-      ? acqDiscovery.candidates.slice(0, 10).map((a) => ({
+      ? acqDiscovery.candidates.slice(0, 16).map((a) => ({
           symbol: a.symbol,
           name: a.name,
           lastPrice: a.lastPrice,
@@ -1709,6 +1906,16 @@ export async function executeCronScan(
           ema20: a.ema20,
           headline: a.headline,
           newsTitle: a.latestNews[0]?.title ?? '',
+          isMultiWavePaniCandidate: a.isMultiWavePaniCandidate,
+          multiWaveStage: a.multiWaveStage,
+          multiWaveStageLabel: a.multiWaveStageLabel,
+          conglomerateGroup: a.conglomerateGroup,
+          hasAssetInjectionCycle: a.hasAssetInjectionCycle,
+          weeklyEma20: a.weeklyEma20,
+          weeksAboveWeeklyEma20: a.weeksAboveWeeklyEma20,
+          baseOnBaseDetected: a.baseOnBaseDetected,
+          paniScore: a.paniScore,
+          paniSummary: a.paniSummary,
         }))
       : undefined,
     stealthBaseRadar: stealthDiscovery
@@ -1780,6 +1987,56 @@ export async function executeCronScan(
           cutLoss: p.cutLoss,
           tp1: p.tp1,
           brokerChecklist: p.brokerChecklist,
+        }))
+      : undefined,
+    disclosureCatalysts: disclosureDiscovery
+      ? disclosureDiscovery.items.slice(0, 12).map((d) => ({
+          symbol: d.symbol,
+          name: d.name,
+          lastPrice: d.lastPrice,
+          changePct: d.changePct,
+          ret5dPct: d.ret5dPct,
+          marketCapTrillionIdr: d.marketCapTrillionIdr,
+          category: d.category,
+          categoryLabel: d.categoryLabel,
+          verdict: d.verdict,
+          impactScore: d.impactScore,
+          transactionValueText: d.transactionValueText,
+          txToMarketCapPct: d.txToMarketCapPct,
+          useOfProceeds: d.useOfProceeds,
+          useOfProceedsLabel: d.useOfProceedsLabel,
+          exerciseOrTenderPrice: d.exerciseOrTenderPrice,
+          priceGapVsMarketPct: d.priceGapVsMarketPct,
+          pricedInStatus: d.pricedInStatus,
+          isGoPrivateOrDelisting: d.isGoPrivateOrDelisting,
+          counterparty: d.counterparty,
+          reasonSummary: d.reasonSummary,
+          sourceTitle: d.sourceTitle,
+          sourceName: d.sourceName,
+          sourceUrl: d.sourceUrl,
+        }))
+      : undefined,
+    hundredXRadar: hundredXDiscovery
+      ? hundredXDiscovery.candidates.slice(0, 10).map((h) => ({
+          symbol: h.symbol,
+          name: h.name,
+          lastPrice: h.lastPrice,
+          changePct: h.changePct,
+          marketCapTrillionIdr: h.marketCapTrillionIdr,
+          insiderPct: h.insiderPct,
+          verdict: h.verdict,
+          verdictLabel: h.verdictLabel,
+          score100x: h.score100x,
+          gainFrom52wLowPct: h.gainFrom52wLowPct,
+          themeSector: h.themeSector,
+          conglomerateOrInvestor: h.conglomerateOrInvestor,
+          txToMarketCapPct: h.txToMarketCapPct,
+          internalSummary: h.internalSummary,
+          externalSummary: h.externalSummary,
+          sharpThesis: h.sharpThesis,
+          riskNote: h.riskNote,
+          trailingEma20w: h.weeklyEma20,
+          sourceUrl: h.sourceUrl,
         }))
       : undefined,
   };

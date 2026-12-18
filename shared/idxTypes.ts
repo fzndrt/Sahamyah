@@ -519,6 +519,16 @@ export interface CronScanReport {
     ema20: number;
     headline: string;
     newsTitle: string;
+    isMultiWavePaniCandidate?: boolean;
+    multiWaveStage?: MultiWaveStage;
+    multiWaveStageLabel?: string;
+    conglomerateGroup?: string | null;
+    hasAssetInjectionCycle?: boolean;
+    weeklyEma20?: number;
+    weeksAboveWeeklyEma20?: number;
+    baseOnBaseDetected?: boolean;
+    paniScore?: number;
+    paniSummary?: string;
   }>;
   stealthBaseRadar?: Array<{
     symbol: string;
@@ -586,6 +596,52 @@ export interface CronScanReport {
     cutLoss: number;
     tp1: number;
     brokerChecklist: string;
+  }>;
+  disclosureCatalysts?: Array<{
+    symbol: string;
+    name: string;
+    lastPrice: number;
+    changePct: number;
+    ret5dPct: number;
+    marketCapTrillionIdr: number | null;
+    category: DisclosureCategory;
+    categoryLabel: string;
+    verdict: DisclosureVerdict;
+    impactScore: number;
+    transactionValueText: string | null;
+    txToMarketCapPct: number | null;
+    useOfProceeds: UseOfProceedsClass;
+    useOfProceedsLabel: string;
+    exerciseOrTenderPrice: number | null;
+    priceGapVsMarketPct: number | null;
+    pricedInStatus: 'BELUM_PRICED_IN' | 'MULAI_GERAK' | 'RAWAN_SELL_ON_NEWS';
+    isGoPrivateOrDelisting: boolean;
+    counterparty: string | null;
+    reasonSummary: string;
+    sourceTitle: string;
+    sourceName: string;
+    sourceUrl: string;
+  }>;
+  hundredXRadar?: Array<{
+    symbol: string;
+    name: string;
+    lastPrice: number;
+    changePct: number;
+    marketCapTrillionIdr: number | null;
+    insiderPct: number | null;
+    verdict: HundredXVerdict;
+    verdictLabel: string;
+    score100x: number;
+    gainFrom52wLowPct: number;
+    themeSector: string | null;
+    conglomerateOrInvestor: string | null;
+    txToMarketCapPct: number | null;
+    internalSummary: string;
+    externalSummary: string;
+    sharpThesis: string;
+    riskNote: string;
+    trailingEma20w: number;
+    sourceUrl: string | null;
   }>;
 }
 
@@ -874,6 +930,12 @@ export interface AcquisitionNewsItem {
   matchedCatalysts: string[];
 }
 
+export type MultiWaveStage =
+  | 'JILID_1_PENGENDALI_MASUK'
+  | 'JILID_2_BASE_ON_BASE'
+  | 'JILID_3_EKSPANSI_ASET'
+  | 'BELUM_BERJILID';
+
 export interface AcquisitionCandidate {
   symbol: string;
   name: string;
@@ -905,6 +967,16 @@ export interface AcquisitionCandidate {
   headline: string;
   riskWarning: string;
   trailingStopEma20: number;
+  isMultiWavePaniCandidate: boolean;
+  multiWaveStage: MultiWaveStage;
+  multiWaveStageLabel: string;
+  conglomerateGroup: string | null;
+  hasAssetInjectionCycle: boolean;
+  weeklyEma20: number;
+  weeksAboveWeeklyEma20: number;
+  baseOnBaseDetected: boolean;
+  paniScore: number;
+  paniSummary: string;
   newsCount: number;
   latestNews: AcquisitionNewsItem[];
   candles: Candle[];
@@ -920,8 +992,142 @@ export interface AcquisitionRadarResponse {
     earlyPhaseCount: number;
     confirmationPhaseCount: number;
     lateOrDistributionCount: number;
+    multiWavePaniCount: number;
   };
   candidates: AcquisitionCandidate[];
+}
+
+export type DisclosureCategory =
+  | 'KONTRAK_TRANSAKSI_MATERIAL'
+  | 'RIGHTS_ISSUE_EKSPANSI'
+  | 'MTO_TENDER_OFFER'
+  | 'BUYBACK_SAHAM'
+  | 'AKUISISI_INVESTOR_STRATEGIS'
+  | 'DIVIDEN_LABA_LONJAK';
+
+export type UseOfProceedsClass =
+  | 'EKSPANSI_PRODUKTIF'
+  | 'UTANG_MODAL_KERJA'
+  | 'CAMPURAN'
+  | 'TIDAK_RELEVAN';
+
+export type DisclosureVerdict =
+  | 'KATALIS_PENGGEREK'
+  | 'PANTAU_MODERAT'
+  | 'DISARING_RENDAH';
+
+export interface DisclosureCatalystItem {
+  symbol: string;
+  name: string;
+  sector: string;
+  lastDate: string;
+  lastPrice: number;
+  changePct: number;
+  ret5dPct: number;
+  marketCapIdr: number | null;
+  marketCapTrillionIdr: number | null;
+  avgValue20Idr: number;
+  category: DisclosureCategory;
+  categoryLabel: string;
+  verdict: DisclosureVerdict;
+  verdictLabel: string;
+  impactScore: number;
+  transactionValueIdr: number | null;
+  transactionValueText: string | null;
+  txToMarketCapPct: number | null;
+  useOfProceeds: UseOfProceedsClass;
+  useOfProceedsLabel: string;
+  exerciseOrTenderPrice: number | null;
+  priceGapVsMarketPct: number | null;
+  pricedInStatus: 'BELUM_PRICED_IN' | 'MULAI_GERAK' | 'RAWAN_SELL_ON_NEWS';
+  isGoPrivateOrDelisting: boolean;
+  counterparty: string | null;
+  reasonSummary: string;
+  sourceTitle: string;
+  sourceName: string;
+  sourceUrl: string;
+  publishedAt: string;
+}
+
+export interface DisclosureRadarResponse {
+  scannedAt: string;
+  cached: boolean;
+  stale: boolean;
+  provider: string;
+  usdIdrRate: number;
+  summary: {
+    totalRawScanned: number;
+    totalFilteredCatalysts: number;
+    highImpactDriversCount: number;
+    highTxRatioCount: number;
+    mtoOrBuybackUpsideCount: number;
+  };
+  items: DisclosureCatalystItem[];
+}
+
+export type HundredXVerdict =
+  | 'KANDIDAT_EMAS_100X'
+  | 'RADAR_DINI_100X'
+  | 'TERLAMBAT_ATAU_BESAR';
+
+export interface HundredXCandidate {
+  symbol: string;
+  name: string;
+  sector: string;
+  lastDate: string;
+  lastPrice: number;
+  changePct: number;
+  ret5dPct: number;
+  marketCapIdr: number | null;
+  marketCapTrillionIdr: number | null;
+  insiderPct: number | null;
+  peRatio: number | null;
+  pbvRatio: number | null;
+  roePct: number | null;
+  revenueGrowthPct: number | null;
+  netMarginPct: number | null;
+  cashBillionIdr: number | null;
+  debtBillionIdr: number | null;
+  low52w: number;
+  high52w: number;
+  gainFrom52wLowPct: number;
+  avgValue20Idr: number;
+  volSurgeRatio: number;
+  weeklyEma20: number;
+  aboveWeeklyEma20: boolean;
+  verdict: HundredXVerdict;
+  verdictLabel: string;
+  score100x: number;
+  internalScore: number;
+  externalScore: number;
+  themeSector: string | null;
+  conglomerateOrInvestor: string | null;
+  txValueText: string | null;
+  txToMarketCapPct: number | null;
+  discoverySources: string[];
+  internalChecks: ConfluenceCheck[];
+  externalChecks: ConfluenceCheck[];
+  internalSummary: string;
+  externalSummary: string;
+  sharpThesis: string;
+  riskNote: string;
+  sourceHeadline: string | null;
+  sourceUrl: string | null;
+}
+
+export interface HundredXRadarResponse {
+  scannedAt: string;
+  cached: boolean;
+  stale: boolean;
+  provider: string;
+  summary: {
+    totalEvaluated: number;
+    goldenCandidatesCount: number;
+    earlyRadarCount: number;
+    microCapUnder2TCount: number;
+    tightFloatCount: number;
+  };
+  candidates: HundredXCandidate[];
 }
 
 export type StealthBaseBucket =

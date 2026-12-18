@@ -16,6 +16,11 @@ import {
   discoverAcquisitionCandidates,
 } from './shared/idxAcquisitionRadar.ts';
 import { auditCustomDayTradeSymbols, scanIntradayDayTrade } from './shared/idxDayTrade.ts';
+import { scanDisclosureImpactRadar } from './shared/idxDisclosureRadar.ts';
+import {
+  auditSingleHundredXSymbol,
+  scanHundredXRadar,
+} from './shared/idxHundredXRadar.ts';
 import { discoverAndAnalyzeIpos } from './shared/idxIpoRadar.ts';
 import { fetchStockSentiment } from './shared/idxSentiment.ts';
 import {
@@ -157,6 +162,53 @@ async function startServer() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Gagal memindai radar dini akuisisi / backdoor BEI';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/disclosure-radar', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await scanDisclosureImpactRadar(force);
+      res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=600');
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memindai katalis keterbukaan informasi penggerek harga BEI';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/hundred-x-radar', async (req, res) => {
+    try {
+      const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim() : '';
+      if (rawSymbol) {
+        const candidate = await auditSingleHundredXSymbol(rawSymbol);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ candidate });
+        return;
+      }
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const [disclosureData, acquisitionData, stealthData] = await Promise.all([
+        scanDisclosureImpactRadar(false).catch(() => null),
+        discoverAcquisitionCandidates(false).catch(() => null),
+        scanStealthBaseRadar(false).catch(() => null),
+      ]);
+      const result = await scanHundredXRadar({
+        forceRefresh: force,
+        disclosureData,
+        acquisitionData,
+        stealthData,
+      });
+      res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=600');
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memindai Radar Pemburu 100x Micro-Cap Transformasi BEI';
       res.status(400).json({ error: message });
     }
   });

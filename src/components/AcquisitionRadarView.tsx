@@ -20,6 +20,8 @@ import {
   formatSignedPct,
   formatWibTime,
 } from '../lib/formatters.ts';
+import { DisclosureImpactPanel } from './DisclosureImpactPanel.tsx';
+import { HundredXRadarPanel } from './HundredXRadarPanel.tsx';
 import { StealthBasePanel } from './StealthBasePanel.tsx';
 
 interface AcquisitionRadarViewProps {
@@ -27,7 +29,12 @@ interface AcquisitionRadarViewProps {
 }
 
 type PhaseFilter = 'ALL' | 'EARLY' | 'CONFIRMATION' | 'LATE';
-type RadarSubMode = 'CORPORATE_NEWS' | 'STEALTH_BASE';
+type RadarSubMode =
+  | 'CORPORATE_NEWS'
+  | 'PANI_BERJILID'
+  | 'HUNDRED_X'
+  | 'DISCLOSURE_IMPACT'
+  | 'STEALTH_BASE';
 
 function getPhaseTextClass(phase: AcquisitionPhase): string {
   switch (phase) {
@@ -306,6 +313,7 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
                 audited.phase === 'DISTRIBUSI_PASCA_PUNCAK'
                   ? 1
                   : 0,
+              multiWavePaniCount: audited.isMultiWavePaniCandidate ? 1 : 0,
             },
             candidates: [audited],
           };
@@ -326,6 +334,7 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
               (c) =>
                 c.phase === 'SUDAH_TERLAMBAT_EUFORIA' || c.phase === 'DISTRIBUSI_PASCA_PUNCAK'
             ).length,
+            multiWavePaniCount: nextList.filter((c) => c.isMultiWavePaniCandidate).length,
           },
         };
       });
@@ -359,18 +368,36 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
     }
   }, [data, phaseFilter, affordableOnly]);
 
+  const paniCandidates = useMemo(() => {
+    const raw = (data?.candidates ?? []).filter((c) => c.isMultiWavePaniCandidate);
+    const list = affordableOnly ? raw.filter((c) => c.lastPrice <= 3000) : raw;
+    const rank: Record<string, number> = {
+      JILID_2_BASE_ON_BASE: 3,
+      JILID_1_PENGENDALI_MASUK: 2,
+      JILID_3_EKSPANSI_ASET: 1,
+    };
+    return [...list].sort((a, b) => {
+      const rDiff = (rank[b.multiWaveStage] ?? 0) - (rank[a.multiWaveStage] ?? 0);
+      if (rDiff !== 0) return rDiff;
+      return b.paniScore - a.paniScore;
+    });
+  }, [data, affordableOnly]);
+
   const selectedCandidate = useMemo(() => {
     if (!data || data.candidates.length === 0) return null;
     if (selectedSymbol) {
       const exact = data.candidates.find((c) => c.symbol === selectedSymbol);
       if (exact) return exact;
     }
+    if (subMode === 'PANI_BERJILID') {
+      return paniCandidates[0] ?? data.candidates[0] ?? null;
+    }
     return filteredCandidates[0] ?? data.candidates[0] ?? null;
-  }, [data, selectedSymbol, filteredCandidates]);
+  }, [data, selectedSymbol, filteredCandidates, paniCandidates, subMode]);
 
   return (
     <div className="space-y-6">
-      {/* Clean Non-Overlapping 2-Mode Switcher */}
+      {/* Clean Non-Overlapping 3-Mode Sub-Heading Switcher */}
       <div className="flex flex-col gap-2 border border-slate-200 bg-white p-2 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-1 overflow-x-auto">
           <button
@@ -382,7 +409,40 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
             }`}
           >
-            Katalis Berita Korporasi (Sudah Diumumkan)
+            Katalis Berita Korporasi
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('PANI_BERJILID')}
+            className={`rounded px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              subMode === 'PANI_BERJILID'
+                ? 'bg-violet-700 text-white dark:bg-violet-500 dark:text-white'
+                : 'text-violet-700 hover:bg-violet-50 hover:text-violet-900 dark:text-violet-300 dark:hover:bg-violet-950/50'
+            }`}
+          >
+            Calon Berjilid — Pola PANI ({data?.summary.multiWavePaniCount ?? 0})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('HUNDRED_X')}
+            className={`rounded px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              subMode === 'HUNDRED_X'
+                ? 'bg-amber-700 text-white dark:bg-amber-600 dark:text-white'
+                : 'text-amber-800 hover:bg-amber-50 hover:text-amber-950 dark:text-amber-300 dark:hover:bg-amber-950/50'
+            }`}
+          >
+            Pemburu 100x (Micro-Cap)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('DISCLOSURE_IMPACT')}
+            className={`rounded px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              subMode === 'DISCLOSURE_IMPACT'
+                ? 'bg-emerald-700 text-white dark:bg-emerald-600 dark:text-white'
+                : 'text-emerald-700 hover:bg-emerald-50 hover:text-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950/50'
+            }`}
+          >
+            Keterbukaan Penggerek (Auto)
           </button>
           <button
             type="button"
@@ -393,16 +453,257 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
             }`}
           >
-            Stealth Base Mingguan 2-Tahap (Pra-Berita &amp; Compounder)
+            Stealth Base Mingguan (Pra-Berita)
           </button>
         </div>
         <span className="px-2 text-[11px] text-slate-500 dark:text-slate-400">
-          Dua radar terpisah — tidak saling mencampur sinyal
+          5 sub-judul terpisah — termasuk Radar Pemburu 100x [3C]
         </span>
       </div>
 
       {subMode === 'STEALTH_BASE' ? (
         <StealthBasePanel onInspectSymbol={onInspectSymbol} />
+      ) : subMode === 'HUNDRED_X' ? (
+        <HundredXRadarPanel onInspectSymbol={onInspectSymbol} />
+      ) : subMode === 'DISCLOSURE_IMPACT' ? (
+        <DisclosureImpactPanel onInspectSymbol={onInspectSymbol} />
+      ) : subMode === 'PANI_BERJILID' ? (
+        <>
+          {/* Dedicated Separate Sub-Heading: Detektor Calon Saham Berjilid (Pola PANI) */}
+          <section className="border border-violet-200 bg-white dark:border-violet-900/60 dark:bg-slate-900">
+            <div className="border-b border-violet-200 bg-violet-50/60 px-5 py-4 dark:border-violet-900/50 dark:bg-violet-950/25">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-400">
+                    Sub-Judul Khusus · Detektor Berjilid (Pola PANI)
+                  </p>
+                  <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100">
+                    Calon Saham Naik Berjilid — Pengendali Besar &amp; Base-on-Base Jilid 2
+                  </h2>
+                  <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    Memisahkan khusus emiten berpotensi multi-gelombang ala PANI: didukung pengendali besar/konglomerat atau aksi backdoor nyata, memiliki siklus injeksi aset (Rights Issue/PMHMETD/inbreng), float terkunci, dan membentuk tangga mingguan (<strong className="text-slate-800 dark:text-slate-100">Base-on-Base</strong>) bertahan &ge;3 minggu di atas <strong className="text-slate-800 dark:text-slate-100">EMA20 Mingguan</strong>.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={toggleAffordable}
+                    className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      affordableOnly
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                    }`}
+                  >
+                    {affordableOnly ? '✓ Modal < 2 Jt' : 'Modal < 2 Jt'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fetchRadar(true)}
+                    disabled={loading || refreshing}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                    {refreshing ? 'Memindai...' : 'Pindai Ulang'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
+              <div className="grid grid-cols-3 divide-x divide-slate-200 lg:col-span-7 dark:divide-slate-800">
+                <div className="p-4">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Jilid 2 (Titik Emas)
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {paniCandidates.filter((c) => c.multiWaveStage === 'JILID_2_BASE_ON_BASE').length}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    Base-on-Base &ge;3M di atas EMA20W
+                  </p>
+                </div>
+                <div className="p-4">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Jilid 1 (Awal Masuk)
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-violet-700 dark:text-violet-400">
+                    {paniCandidates.filter((c) => c.multiWaveStage === 'JILID_1_PENGENDALI_MASUK').length}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    Pengendali Baru / Injeksi Aset
+                  </p>
+                </div>
+                <div className="p-4">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Jilid 3 (Ekspansi)
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                    {paniCandidates.filter((c) => c.multiWaveStage === 'JILID_3_EKSPANSI_ASET').length}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    Kawal Ketat EMA20 Mingguan
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 lg:col-span-5">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    runManualAudit(auditQuery);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={auditQuery}
+                      onChange={(e) => setAuditQuery(e.target.value.toUpperCase())}
+                      maxLength={4}
+                      placeholder="Uji DNA Berjilid (PANI, PACK, CBRE)"
+                      className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 font-mono text-xs text-slate-900 uppercase placeholder:normal-case focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={auditLoading}
+                    className="rounded-md bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {auditLoading ? 'Uji...' : 'Cek Berjilid'}
+                  </button>
+                </form>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Uji contoh:</span>
+                  {['PANI', 'PACK', 'CBRE', 'RAJA', 'MGLV'].map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      disabled={auditLoading}
+                      onClick={() => runManualAudit(sym)}
+                      className="font-mono font-semibold text-violet-700 underline decoration-violet-300 underline-offset-2 hover:text-violet-950 dark:text-violet-300"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+                {auditError && (
+                  <p className="mt-1.5 text-xs font-medium text-red-600 dark:text-red-400">
+                    {auditError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {loading && !data ? (
+              <div className="border-t border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                Memindai calon berjilid (pengendali konglomerat, siklus injeksi aset, dan struktur EMA20 mingguan)...
+              </div>
+            ) : paniCandidates.length === 0 ? (
+              <div className="border-t border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                Belum ada emiten pada feed berita terbaru yang lolos filter ketat Calon Berjilid Pola PANI. Gunakan kolom <strong className="text-slate-800 dark:text-slate-200">Cek Berjilid</strong> di kanan atas untuk mengaudit saham tertentu (mis. PANI, PACK, CBRE).
+              </div>
+            ) : (
+              <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-[920px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                      <th className="px-4 py-2.5">Emiten</th>
+                      <th className="px-4 py-2.5 text-right">Harga &amp; 1H</th>
+                      <th className="px-4 py-2.5">Gelombang (Jilid) &amp; Skor</th>
+                      <th className="px-4 py-2.5">Pengendali &amp; Siklus Aset</th>
+                      <th className="px-4 py-2.5 text-right">Insider / MCap</th>
+                      <th className="px-4 py-2.5 text-right">Tangga EMA20W</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {paniCandidates.map((item) => {
+                      const isSelected = selectedCandidate?.symbol === item.symbol;
+                      return (
+                        <tr
+                          key={item.symbol}
+                          onClick={() => setSelectedSymbol(item.symbol)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-violet-50/70 dark:bg-violet-950/30'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <td className="px-4 py-3">
+                            <div className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {item.symbol}
+                            </div>
+                            <div className="max-w-[190px] truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.name}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {formatRp(item.lastPrice)}
+                            </div>
+                            <div
+                              className={`text-[11px] ${
+                                item.changePct >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-red-600 dark:text-red-400'
+                              }`}
+                            >
+                              {formatSignedPct(item.changePct)} · +{item.gainFrom52wLowPct.toFixed(0)}% 52W
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div
+                              className={`font-semibold ${
+                                item.multiWaveStage === 'JILID_2_BASE_ON_BASE'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : item.multiWaveStage === 'JILID_1_PENGENDALI_MASUK'
+                                    ? 'text-violet-700 dark:text-violet-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {item.multiWaveStageLabel}
+                            </div>
+                            <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                              Skor PANI: {item.paniScore}/5 · {item.baseOnBaseDetected ? 'Base-on-Base Aktif' : 'Menyusun Base'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-slate-900 dark:text-slate-100">
+                              {item.conglomerateGroup ?? item.catalystLabel}
+                            </div>
+                            <div className="max-w-[260px] truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.hasAssetInjectionCycle ? 'Siklus Injeksi Aset / Rights Issue · ' : ''}
+                              {item.latestNews[0]?.title ?? item.paniSummary}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            <div className="text-slate-900 dark:text-slate-100">
+                              {item.insiderPct != null ? `${item.insiderPct.toFixed(1)}%` : 'Cek KSEI'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.marketCapTrillionIdr != null
+                                ? `Rp ${item.marketCapTrillionIdr.toFixed(2)} T`
+                                : 'N/A'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                              {formatRp(item.weeklyEma20)}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.weeksAboveWeeklyEma20} minggu di atas
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
       ) : (
         <>
       {/* Summary Telemetry Strip (Zero Pills, Pure Typography + Tabular Nums) */}
@@ -750,8 +1051,11 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
         )}
       </section>
 
-      {/* Deep Audit Panel for Selected Candidate */}
-      {selectedCandidate && (
+        </>
+      )}
+
+      {/* Deep Audit Panel for Selected Candidate (shared cleanly for both Corporate News & Calon Berjilid) */}
+      {subMode !== 'STEALTH_BASE' && subMode !== 'DISCLOSURE_IMPACT' && selectedCandidate && (
         <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
             <div>
@@ -782,8 +1086,28 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
           </div>
 
           <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
-            {/* Left Column: Chart + Corporate/Financial Numbers + Risk Warning */}
+            {/* Left Column: PANI Multi-Wave Callout + Chart + Corporate/Financial Numbers + Risk Warning */}
             <div className="space-y-4 p-5 lg:col-span-6">
+              <div
+                className={`border-l-2 px-3.5 py-2.5 text-xs ${
+                  selectedCandidate.isMultiWavePaniCandidate
+                    ? 'border-violet-600 bg-violet-50/70 text-violet-950 dark:bg-violet-950/30 dark:text-violet-200'
+                    : 'border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-300'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold uppercase tracking-wide">
+                    DNA Berjilid (Pola PANI): {selectedCandidate.multiWaveStageLabel}
+                  </span>
+                  <span className="font-mono text-[11px] font-bold tabular-nums">
+                    Skor PANI {selectedCandidate.paniScore}/5 · EMA20W {formatRp(selectedCandidate.weeklyEma20)} ({selectedCandidate.weeksAboveWeeklyEma20}M)
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed opacity-90">
+                  {selectedCandidate.paniSummary}
+                </p>
+              </div>
+
               <MiniStructureChart
                 candles={selectedCandidate.candles}
                 low52w={selectedCandidate.low52w}
@@ -931,8 +1255,6 @@ export function AcquisitionRadarView({ onInspectSymbol }: AcquisitionRadarViewPr
             </div>
           </div>
         </section>
-      )}
-        </>
       )}
     </div>
   );
