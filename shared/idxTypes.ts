@@ -554,7 +554,15 @@ export interface CronScanReport {
     revenueGrowthPct: number | null;
     earningsGrowthPct: number | null;
     trailingStopWeeklyEma20: number;
+    cutLossBase?: number;
     stage2Reason: string;
+    stealthPatternType?: StealthBasePatternType;
+    probeCount60d?: number;
+    probeMaxVolRatio?: number;
+    boxLow60d?: number;
+    boxHigh60d?: number;
+    boxRangePct60d?: number;
+    awakeningDayValIdr?: number;
   }>;
   preSurgeRadar?: Array<{
     symbol: string;
@@ -1143,9 +1151,16 @@ export type StealthBaseStatus = 'TRIGGER_AKTIF' | 'SIAGA_BASE';
 
 export type StealthBaseConvictionStage =
   | 'SIAP_EKSEKUSI_ARAH_JELAS'
+  | 'AWAKENING_PRA_BERITA'
   | 'TERKONFIRMASI_BERTAHAN'
+  | 'STEALTH_PROBE_KOTAK'
   | 'BARU_MASUK'
   | 'SIAGA_BASE';
+
+export type StealthBasePatternType =
+  | 'WEEKLY_BASE'
+  | 'STEALTH_PROBE'
+  | 'AWAKENING_BREAKOUT';
 
 export type StealthBaseDiscoverySource =
   | 'AUTO_SHELL_BEI'
@@ -1164,6 +1179,7 @@ export interface StealthBaseCandidate {
   statusLabel: string;
   convictionStage: StealthBaseConvictionStage;
   convictionLabel: string;
+  stealthPatternType: StealthBasePatternType;
   weeksInZone: number;
   firstTriggerDate: string | null;
   firstTriggerPrice: number | null;
@@ -1180,6 +1196,16 @@ export interface StealthBaseCandidate {
   high52w: number;
   gainFrom52wLowPct: number;
   ret20wPct: number;
+  /** Daily 45-60d Pre-Catalyst Stealth Probe / Awakening Box metrics (IDEA Jul-Sep DNA) */
+  probeCount60d?: number;
+  probeMaxVolRatio?: number;
+  probeGreenVsRedVolRatio?: number;
+  lastProbeDate?: string | null;
+  boxLow60d?: number;
+  boxHigh60d?: number;
+  boxRangePct60d?: number;
+  boxFloorHigherLow?: boolean;
+  awakeningDayValIdr?: number;
   marketCapTrillionIdr: number | null;
   insiderPct: number | null;
   peRatio: number | null;
@@ -1212,6 +1238,8 @@ export interface StealthBaseRadarResponse {
     watchBaseCount: number;
     directionClearCount: number;
     multiWeekConfirmedCount: number;
+    stealthProbeCount: number;
+    awakeningBreakoutCount: number;
     autoShellDiscoveredCount: number;
     backdoorBucketCount: number;
     compounderBucketCount: number;

@@ -1193,6 +1193,59 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   }
 
   // =========================================================================
+  // [3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (POLA IDEA JUL-SEP)
+  // =========================================================================
+  const stealthProbeAndAwakening = (report.stealthBaseRadar ?? [])
+    .filter(
+      (s) =>
+        s.stealthPatternType === 'AWAKENING_BREAKOUT' ||
+        s.stealthPatternType === 'STEALTH_PROBE'
+    )
+    .sort((a, b) => {
+      const aRank = a.stealthPatternType === 'AWAKENING_BREAKOUT' ? 2 : 1;
+      const bRank = b.stealthPatternType === 'AWAKENING_BREAKOUT' ? 2 : 1;
+      if (bRank !== aRank) return bRank - aRank;
+      return (b.probeCount60d ?? 0) - (a.probeCount60d ?? 0);
+    })
+    .slice(0, 6);
+
+  lines.push('');
+  lines.push(
+    `[3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (${stealthProbeAndAwakening.length}):`
+  );
+  if (stealthProbeAndAwakening.length > 0) {
+    stealthProbeAndAwakening.forEach((s) => {
+      const lotCost = formatRupiah(s.lastPrice * 100);
+      const budgetTag = s.lastPrice <= 3000 ? ' | <2Jt' : '';
+      const phaseTag =
+        s.stealthPatternType === 'AWAKENING_BREAKOUT'
+          ? 'FASE B: CANGKANG BANGUN'
+          : 'FASE A: STEALTH PROBE';
+      const boxText =
+        s.boxLow60d && s.boxHigh60d
+          ? `Kotak ${formatRupiah(s.boxLow60d)}–${formatRupiah(s.boxHigh60d)} (${s.boxRangePct60d ?? 0}%)`
+          : 'Kotak Dasar';
+      const probeText =
+        s.probeCount60d != null
+          ? ` · Probe ${s.probeCount60d}× (maks ${s.probeMaxVolRatio ?? 0}x Vol)`
+          : '';
+      const mcapText =
+        s.marketCapTrillionIdr != null ? ` · MCap Rp ${s.marketCapTrillionIdr}T` : '';
+      const clFloor = s.cutLossBase ?? s.trailingStopWeeklyEma20;
+      lines.push(
+        `- ${s.symbol} (${formatRupiah(s.lastPrice)} · ${lotCost}/lot${budgetTag}) [${phaseTag}] · ${boxText}${probeText}${mcapText} | CL Lantai ${formatRupiah(clFloor)}`
+      );
+    });
+    lines.push(
+      '  Strategi Pra-Katalis: Fase A (Stealth Probe) = pantau/cicil sangat kecil di lantai kotak; Fase B (Cangkang Bangun) = tambah porsi terukur saat breakout atap kotak. WAJIB Cut Loss jika jebol lantai kotak.'
+    );
+  } else {
+    lines.push(
+      '- Belum ada cangkang tidur dengan jejak Stealth Probe / Breakout Pra-Berita yang memenuhi syarat ketat hari ini.'
+    );
+  }
+
+  // =========================================================================
   // [4] RADAR IPO RINGKAS (HANYA AKAN IPO & BARU H+1..H+5 — TANPA ALERT KELUAR IPO)
   // =========================================================================
   const freshListings = (report.ipoRadar?.activeNewListings ?? []).filter((i) => i.tradingDay <= 5);
@@ -1987,7 +2040,7 @@ export async function executeCronScan(
         }))
       : undefined,
     stealthBaseRadar: stealthDiscovery
-      ? stealthDiscovery.candidates.slice(0, 14).map((s) => ({
+      ? stealthDiscovery.candidates.slice(0, 20).map((s) => ({
           symbol: s.symbol,
           name: s.name,
           lastPrice: s.lastPrice,
@@ -2011,7 +2064,15 @@ export async function executeCronScan(
           revenueGrowthPct: s.revenueGrowthPct,
           earningsGrowthPct: s.earningsGrowthPct,
           trailingStopWeeklyEma20: s.trailingStopWeeklyEma20,
+          cutLossBase: s.cutLossBase,
           stage2Reason: s.stage2Reason,
+          stealthPatternType: s.stealthPatternType,
+          probeCount60d: s.probeCount60d,
+          probeMaxVolRatio: s.probeMaxVolRatio,
+          boxLow60d: s.boxLow60d,
+          boxHigh60d: s.boxHigh60d,
+          boxRangePct60d: s.boxRangePct60d,
+          awakeningDayValIdr: s.awakeningDayValIdr,
         }))
       : undefined,
     preSurgeRadar: preSurgeDiscovery

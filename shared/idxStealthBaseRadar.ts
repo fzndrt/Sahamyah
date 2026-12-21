@@ -4,10 +4,20 @@ import type {
   StealthBaseCandidate,
   StealthBaseConvictionStage,
   StealthBaseDiscoverySource,
+  StealthBasePatternType,
   StealthBaseRadarResponse,
   StealthBaseStatus,
 } from './idxTypes.ts';
 import { IDX_UNIVERSE, normalizeIdxSymbol, roundToBeiTick } from './idxUniverse.ts';
+
+export interface DailyProbeBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
 
 interface WeeklyBar {
   date: string;
@@ -16,6 +26,27 @@ interface WeeklyBar {
   low: number;
   close: number;
   volume: number;
+}
+
+export interface DailyStealthProbeResult {
+  patternType: 'STEALTH_PROBE' | 'AWAKENING_BREAKOUT';
+  probeCount60d: number;
+  redDumpCount60d: number;
+  probeMaxVolRatio: number;
+  probeGreenVsRedVolRatio: number;
+  lastProbeDate: string | null;
+  boxLow60d: number;
+  boxHigh60d: number;
+  boxRangePct60d: number;
+  boxFloorHigherLow: boolean;
+  awakeningDayValIdr: number;
+  awakeningVolRatio: number;
+  gainFrom6mLowPct: number;
+  lastClose: number;
+  lastDate: string;
+  dayChangePct: number;
+  checks: ConfluenceCheck[];
+  score: number;
 }
 
 interface YahooCrumbSession {
@@ -190,6 +221,335 @@ async function fetchYahoo2yWeekly(
   return null;
 }
 
+async function fetchYahoo6mDaily(
+  symbol: string
+): Promise<{ bars: DailyProbeBar[]; longName: string | null } | null> {
+  const endpoints = [
+    `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}.JK?range=6mo&interval=1d`,
+    `https://query2.finance.yahoo.com/v8/finance/chart/${symbol}.JK?range=6mo&interval=1d`,
+  ];
+  for (const url of endpoints) {
+    try {
+      const res = await fetchWithTimeout(url, 6000);
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        chart?: {
+          result?: Array<{
+            meta?: { longName?: string; shortName?: string };
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+      const result = json.chart?.result?.[0];
+      const ts = result?.timestamp ?? [];
+      const q = result?.indicators?.quote?.[0];
+      if (!q || ts.length < 40) continue;
+
+      const bars: DailyProbeBar[] = [];
+      for (let i = 0; i < ts.length; i++) {
+        const c = q.close?.[i];
+        if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue;
+        const o = typeof q.open?.[i] === 'number' && q.open[i]! > 0 ? q.open[i]! : c;
+        const h = typeof q.high?.[i] === 'number' && q.high[i]! > 0 ? q.high[i]! : Math.max(o, c);
+        const l = typeof q.low?.[i] === 'number' && q.low[i]! > 0 ? q.low[i]! : Math.min(o, c);
+        const v = typeof q.volume?.[i] === 'number' && q.volume[i]! >= 0 ? q.volume[i]! : 0;
+        bars.push({
+          date: new Date(ts[i] * 1000).toISOString().slice(0, 10),
+          open: Math.round(o),
+          high: Math.round(h),
+          low: Math.round(l),
+          close: Math.round(c),
+          volume: Math.round(v),
+        });
+      }
+      if (bars.length >= 40) {
+        return {
+          bars,
+          longName: result?.meta?.longName ?? result?.meta?.shortName ?? null,
+        };
+      }
+    } catch {
+      // try next mirror
+    }
+  }
+  return null;
+}
+
+/**
+ * Forensic Pre-Catalyst Detector calibrated to IDEA Jul-Sep 2026 DNA (2-4 months before CSPA):
+ * - Fase A (STEALTH_PROBE): Tight 40-50d quiet base near bottom with >=2 green volume probes (>=2.6x quiet baseline)
+ *   while red days stay dry & floor holds higher-low.
+ * - Fase B (AWAKENING_BREAKOUT): Breaks out above the quiet 45d box ceiling with CLV>=75%, Vol>=3.2x quiet baseline,
+ *   and daily value >= Rp 800M (like IDEA 10 Sep @ Rp 71, Vol 34.3M / Rp 2.44B).
+ */
+export function evaluateDailyStealthProbe(
+  bars: DailyProbeBar[]
+): DailyStealthProbeResult | null {
+  if (bars.length < 45) return null;
+  const n = bars.length;
+  const last = bars[n - 1];
+  const prev = bars[n - 2];
+  if (last.close < 50) return null; // avoid sub-Rp50 FCA zombie traps
+
+  // 6-month context for bottoming / non-parabolic validation
+  const high6m = Math.max(...bars.map((b) => b.high));
+  const low6m = Math.min(...bars.map((b) => b.low));
+  if (low6m <= 0 || high6m <= 0) return null;
+  const gainFrom6mLowPct = Number((((last.close - low6m) / low6m) * 100).toFixed(1));
+  const dayChangePct =
+    prev.close > 0 ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(2)) : 0;
+
+  // Evaluate Awakening Breakout (Fase B) first: check if one of the last 3 days broke out of the preceding 40-50d box
+  const boxEndForBreakout = n - 3;
+  const boxStartForBreakout = Math.max(1, boxEndForBreakout - 45);
+  const preBreakoutSlice = bars.slice(boxStartForBreakout, boxEndForBreakout);
+
+  const computeBoxStats = (slice: DailyProbeBar[], globalOffset: number) => {
+    const closes = slice.map((b) => b.close);
+    const boxLow = Math.min(...closes);
+    const boxHigh = Math.max(...closes);
+    const boxRangePct = boxLow > 0 ? Number((((boxHigh - boxLow) / boxLow) * 100).toFixed(1)) : 999;
+
+    // Higher-low check: second half floor holds >= 96% of first half floor
+    const mid = Math.floor(slice.length / 2);
+    const firstHalfLow = Math.min(...slice.slice(0, mid).map((b) => b.low));
+    const secondHalfLow = Math.min(...slice.slice(mid).map((b) => b.low));
+    const boxFloorHigherLow = secondHalfLow >= firstHalfLow * 0.96;
+
+    // Trimmed baseline daily volume (bottom 75% of days so probes don't inflate baseline!)
+    const sortedVols = [...slice.map((b) => b.volume)].sort((a, b) => a - b);
+    const trimCount = Math.max(5, Math.floor(sortedVols.length * 0.75));
+    const quietVols = sortedVols.slice(0, trimCount);
+    const quietAvgVol = quietVols.reduce((s, v) => s + v, 0) / quietVols.length;
+
+    let probeCount = 0;
+    let redDumpCount = 0;
+    let greenProbeVolSum = 0;
+    let redDumpVolSum = 0;
+    let maxProbeVolRatio = 0;
+    let lastProbeDate: string | null = null;
+    let lastProbeIdx = -1;
+
+    for (let k = 0; k < slice.length; k++) {
+      const bar = slice[k];
+      const prevBar = bars[globalOffset + k - 1];
+      if (!prevBar || quietAvgVol <= 0) continue;
+      const volRatio = bar.volume / quietAvgVol;
+      const valIdr = bar.volume * bar.close;
+      const isGreenHold = bar.close >= bar.open * 0.99 && bar.close >= prevBar.close * 0.99;
+      const isRedDump = bar.close < prevBar.close * 0.97 && bar.close < bar.open;
+
+      if (isGreenHold && volRatio >= 2.6 && valIdr >= 120_000_000) {
+        probeCount++;
+        greenProbeVolSum += bar.volume;
+        if (volRatio > maxProbeVolRatio) maxProbeVolRatio = volRatio;
+        lastProbeDate = bar.date;
+        lastProbeIdx = globalOffset + k;
+      } else if (isRedDump && volRatio >= 2.6 && valIdr >= 120_000_000) {
+        redDumpCount++;
+        redDumpVolSum += bar.volume;
+      }
+    }
+
+    // Overall Up-Day vs Down-Day volume ratio across the box
+    let upVol = 0;
+    let dnVol = 0;
+    for (let k = 0; k < slice.length; k++) {
+      const bar = slice[k];
+      const prevBar = bars[globalOffset + k - 1];
+      if (!prevBar) continue;
+      if (bar.close >= prevBar.close) upVol += bar.volume;
+      else dnVol += bar.volume;
+    }
+    const greenVsRedRatio =
+      redDumpVolSum > 0
+        ? greenProbeVolSum / redDumpVolSum
+        : dnVol > 0
+          ? upVol / dnVol
+          : upVol > 0
+            ? 10
+            : 0;
+
+    return {
+      boxLow,
+      boxHigh,
+      boxRangePct,
+      boxFloorHigherLow,
+      quietAvgVol,
+      probeCount,
+      redDumpCount,
+      maxProbeVolRatio: Number(maxProbeVolRatio.toFixed(1)),
+      greenVsRedRatio: Number(Math.min(greenVsRedRatio, 20).toFixed(2)),
+      lastProbeDate,
+      lastProbeIdx,
+    };
+  };
+
+  // --- CHECK FASE B: AWAKENING BREAKOUT (Bangun dari Kotak Tidur Pra-Berita) ---
+  if (preBreakoutSlice.length >= 30) {
+    const bStats = computeBoxStats(preBreakoutSlice, boxStartForBreakout);
+    const lastClv =
+      last.high > last.low ? (last.close - last.low) / (last.high - last.low) : 0.5;
+    const recent3 = bars.slice(n - 3, n);
+    const maxRecentVal = Math.max(...recent3.map((b) => b.volume * b.close));
+    const maxRecentVolRatio =
+      bStats.quietAvgVol > 0
+        ? Math.max(...recent3.map((b) => b.volume / bStats.quietAvgVol))
+        : 0;
+    const avgRecent3Vol = recent3.reduce((s, b) => s + b.volume, 0) / 3;
+    const lastDayVal = last.volume * last.close;
+
+    const tightPreBox = bStats.boxRangePct <= 35 && bStats.quietAvgVol > 0;
+    const brokeBoxCeiling =
+      last.close > bStats.boxHigh * 1.005 && last.close <= bStats.boxHigh * 1.32;
+    const strongBreakoutClose = lastClv >= 0.72 || dayChangePct >= 4.0;
+    const massiveAwakeningVol =
+      maxRecentVolRatio >= 3.2 &&
+      avgRecent3Vol >= bStats.quietAvgVol * 1.8 &&
+      maxRecentVal >= 800_000_000;
+    const hadPriorProbesOrDryAccum =
+      (bStats.probeCount >= 1 && bStats.probeCount >= bStats.redDumpCount) ||
+      bStats.greenVsRedRatio >= 1.35;
+    const notAlreadyParabolic = gainFrom6mLowPct <= 85 && last.close <= high6m * 0.96;
+
+    if (
+      tightPreBox &&
+      brokeBoxCeiling &&
+      strongBreakoutClose &&
+      massiveAwakeningVol &&
+      hadPriorProbesOrDryAccum &&
+      notAlreadyParabolic &&
+      lastDayVal >= 500_000_000
+    ) {
+      const checks: ConfluenceCheck[] = [
+        {
+          label: '1. Kotak Tidur Ketat Sebelum Breakout (45H ≤ 35%)',
+          passed: true,
+          detail: `Kotak dasar Rp ${bStats.boxLow.toLocaleString('id-ID')}–Rp ${bStats.boxHigh.toLocaleString('id-ID')} (rentang ${bStats.boxRangePct}%)${bStats.boxFloorHigherLow ? ' dengan lantai Higher Low' : ''}.`,
+        },
+        {
+          label: '2. Jejak Stealth Probe Sebelumnya di Dalam Kotak',
+          passed: bStats.probeCount >= 1,
+          detail: `Terekam ${bStats.probeCount}× probe volume hijau (maks ${bStats.maxProbeVolRatio}x) vs ${bStats.redDumpCount}× guyuran merah · Rasio Hijau/Merah ${bStats.greenVsRedRatio}x.`,
+        },
+        {
+          label: '3. Breakout Atap Kotak + Ledakan Nilai Transaksi (≥ Rp 800 Jt)',
+          passed: true,
+          detail: `Tutup Rp ${last.close.toLocaleString('id-ID')} menembus atap Rp ${bStats.boxHigh.toLocaleString('id-ID')} · Vol ${maxRecentVolRatio.toFixed(1)}x tidur · Nilai Rp ${(maxRecentVal / 1e9).toFixed(2)} M · CLV ${Math.round(lastClv * 100)}%.`,
+        },
+        {
+          label: '4. Zona Awal Pra-Berita (Belum Parabolik)',
+          passed: notAlreadyParabolic,
+          detail: `Posisi +${gainFrom6mLowPct}% dari 6M Low (Rp ${low6m.toLocaleString('id-ID')}) — titik konfirmasi awal ala IDEA 10 Sept.`,
+        },
+      ];
+      return {
+        patternType: 'AWAKENING_BREAKOUT',
+        probeCount60d: bStats.probeCount,
+        redDumpCount60d: bStats.redDumpCount,
+        probeMaxVolRatio: Number(Math.max(bStats.maxProbeVolRatio, maxRecentVolRatio).toFixed(1)),
+        probeGreenVsRedVolRatio: bStats.greenVsRedRatio,
+        lastProbeDate: last.date,
+        boxLow60d: bStats.boxLow,
+        boxHigh60d: bStats.boxHigh,
+        boxRangePct60d: bStats.boxRangePct,
+        boxFloorHigherLow: bStats.boxFloorHigherLow,
+        awakeningDayValIdr: Math.round(maxRecentVal),
+        awakeningVolRatio: Number(maxRecentVolRatio.toFixed(1)),
+        gainFrom6mLowPct,
+        lastClose: last.close,
+        lastDate: last.date,
+        dayChangePct,
+        checks,
+        score: checks.filter((c) => c.passed).length,
+      };
+    }
+  }
+
+  // --- CHECK FASE A: STEALTH PROBE DI KOTAK TIDUR (Kumpul Diam-Diam Ala IDEA Jul-Agu) ---
+  const probeWindowLen = Math.min(48, n - 1);
+  const probeStart = n - probeWindowLen;
+  const probeSlice = bars.slice(probeStart, n);
+  const pStats = computeBoxStats(probeSlice, probeStart);
+
+  const tightQuietBox = pStats.boxRangePct <= 30 && pStats.quietAvgVol > 0;
+  const priceInsideQuietBox =
+    last.close >= pStats.boxLow * 0.98 && last.close <= pStats.boxHigh * 1.03;
+  const bottomingZone = gainFrom6mLowPct <= 55 && last.close <= high6m * 0.85;
+  const multipleGreenProbes =
+    pStats.probeCount >= 2 &&
+    pStats.probeCount > pStats.redDumpCount &&
+    pStats.greenVsRedRatio >= 1.45;
+  const recentProbe = pStats.lastProbeIdx >= n - 20;
+  const notDeadZero = probeSlice.slice(-10).some((b) => b.volume * b.close >= 100_000_000);
+
+  if (
+    tightQuietBox &&
+    priceInsideQuietBox &&
+    bottomingZone &&
+    multipleGreenProbes &&
+    recentProbe &&
+    notDeadZero &&
+    pStats.boxFloorHigherLow
+  ) {
+    const checks: ConfluenceCheck[] = [
+      {
+        label: '1. Kotak Tidur Ketat di Zona Bawah (45H ≤ 30%)',
+        passed: true,
+        detail: `Harga dijaga di kotak Rp ${pStats.boxLow.toLocaleString('id-ID')}–Rp ${pStats.boxHigh.toLocaleString('id-ID')} (rentang ${pStats.boxRangePct}%) · +${gainFrom6mLowPct}% dari 6M Low.`,
+      },
+      {
+        label: '2. Jejak Stealth Probe Berulang (≥ 2× Lonjakan Volume Hijau ≥ 2,6x)',
+        passed: true,
+        detail: `Terekam ${pStats.probeCount}× probe hijau (maks ${pStats.maxProbeVolRatio}x rata-rata tidur, terakhir ${pStats.lastProbeDate ?? '-'}) vs ${pStats.redDumpCount}× guyuran merah.`,
+      },
+      {
+        label: '3. Asimetri Akumulasi (Hari Merah Volume Kering)',
+        passed: pStats.greenVsRedRatio >= 1.45,
+        detail: `Rasio volume hijau vs merah di dalam kotak: ${pStats.greenVsRedRatio}x (pembeli masuk diam-diam lalu harga diredam).`,
+      },
+      {
+        label: '4. Lantai Kotak Terjaga (Higher Low Dasar)',
+        passed: pStats.boxFloorHigherLow,
+        detail: `Lantai paruh kedua kotak bertahan di atas lantai awal — tanda suplai ritel mulai habis terserap.`,
+      },
+    ];
+    return {
+      patternType: 'STEALTH_PROBE',
+      probeCount60d: pStats.probeCount,
+      redDumpCount60d: pStats.redDumpCount,
+      probeMaxVolRatio: pStats.maxProbeVolRatio,
+      probeGreenVsRedVolRatio: pStats.greenVsRedRatio,
+      lastProbeDate: pStats.lastProbeDate,
+      boxLow60d: pStats.boxLow,
+      boxHigh60d: pStats.boxHigh,
+      boxRangePct60d: pStats.boxRangePct,
+      boxFloorHigherLow: pStats.boxFloorHigherLow,
+      awakeningDayValIdr: Math.round(last.volume * last.close),
+      awakeningVolRatio: Number(
+        (pStats.quietAvgVol > 0 ? last.volume / pStats.quietAvgVol : 1).toFixed(1)
+      ),
+      gainFrom6mLowPct,
+      lastClose: last.close,
+      lastDate: last.date,
+      dayChangePct,
+      checks,
+      score: checks.filter((c) => c.passed).length,
+    };
+  }
+
+  return null;
+}
+
 async function fetchStage2Meta(
   symbol: string,
   session: YahooCrumbSession | null
@@ -282,6 +642,8 @@ interface Stage1Metrics {
   higherLowCount: number;
   stage1Checks: ConfluenceCheck[];
   stage1Score: number;
+  stealthPatternType: StealthBasePatternType;
+  dailyProbe?: DailyStealthProbeResult | null;
 }
 
 interface ScreenerQuote {
@@ -330,7 +692,7 @@ async function discoverSmallCapShellWakeups(
     }
   };
 
-  const [activeSmallCaps, risingSmallCaps] = await Promise.all([
+  const [activeSmallCaps, risingSmallCaps, dormantMicroShells] = await Promise.all([
     postScreen({
       size: 50,
       offset: 0,
@@ -341,14 +703,14 @@ async function discoverSmallCapShellWakeups(
         operator: 'AND',
         operands: [
           { operator: 'eq', operands: ['region', 'id'] },
-          { operator: 'btwn', operands: ['intradaymarketcap', 80_000_000_000, 5_000_000_000_000] },
-          { operator: 'btwn', operands: ['intradayprice', 55, 2500] },
+          { operator: 'btwn', operands: ['intradaymarketcap', 30_000_000_000, 5_000_000_000_000] },
+          { operator: 'btwn', operands: ['intradayprice', 50, 2500] },
           { operator: 'gt', operands: ['dayvolume', 1_000_000] },
         ],
       },
     }),
     postScreen({
-      size: 40,
+      size: 45,
       offset: 0,
       sortField: 'percentchange',
       sortType: 'DESC',
@@ -357,17 +719,35 @@ async function discoverSmallCapShellWakeups(
         operator: 'AND',
         operands: [
           { operator: 'eq', operands: ['region', 'id'] },
-          { operator: 'btwn', operands: ['intradaymarketcap', 80_000_000_000, 5_000_000_000_000] },
-          { operator: 'btwn', operands: ['intradayprice', 55, 2500] },
+          { operator: 'btwn', operands: ['intradaymarketcap', 30_000_000_000, 5_000_000_000_000] },
+          { operator: 'btwn', operands: ['intradayprice', 50, 2500] },
           { operator: 'gt', operands: ['dayvolume', 350_000] },
           { operator: 'gt', operands: ['percentchange', 0] },
+        ],
+      },
+    }),
+    // Dedicated Micro-Cap Clean Shell Probe query (Rp 30B - Rp 1.5T, like IDEA at Rp 59-66B in Jul-Aug!)
+    postScreen({
+      size: 50,
+      offset: 0,
+      sortField: 'dayvolume',
+      sortType: 'DESC',
+      quoteType: 'EQUITY',
+      query: {
+        operator: 'AND',
+        operands: [
+          { operator: 'eq', operands: ['region', 'id'] },
+          { operator: 'btwn', operands: ['intradaymarketcap', 30_000_000_000, 1_500_000_000_000] },
+          { operator: 'btwn', operands: ['intradayprice', 50, 1500] },
+          { operator: 'gt', operands: ['dayvolume', 300_000] },
+          { operator: 'btwn', operands: ['percentchange', -3, 15] },
         ],
       },
     }),
   ]);
 
   const scored = new Map<string, number>();
-  for (const q of [...activeSmallCaps, ...risingSmallCaps]) {
+  for (const q of [...activeSmallCaps, ...risingSmallCaps, ...dormantMicroShells]) {
     const rawSym = q.symbol ?? '';
     if (!rawSym.endsWith('.JK')) continue;
     const sym = normalizeIdxSymbol(rawSym.replace(/\.JK$/i, ''));
@@ -377,17 +757,20 @@ async function discoverSmallCapShellWakeups(
     const vol = q.regularMarketVolume ?? 0;
     const avg3m = q.averageDailyVolume3Month ?? 0;
     const chg = q.regularMarketChangePercent ?? 0;
+    const mcap = q.marketCap ?? 0;
     const dayValIdr = price * vol;
 
-    // Filter out illiquid micro-traps (< Rp 150 juta/day) and extreme one-day parabolic pumps (> +24%)
-    if (price < 55 || dayValIdr < 150_000_000) continue;
+    // Filter out sub-Rp50 FCA zombies & ultra-dead traps (< Rp 100 juta/day)
+    if (price < 50 || dayValIdr < 100_000_000) continue;
 
     const volRatio = avg3m > 0 ? vol / avg3m : 1;
-    // Favor unusual volume wakeup + steady positive bias over random illiquid noise
+    const microCapBonus = mcap >= 30_000_000_000 && mcap <= 1_500_000_000_000 ? 4 : 0;
+    // Favor unusual volume wakeup / stealth probes over random illiquid noise
     const rankScore =
-      Math.min(volRatio, 12) * 3 +
-      (chg >= 0 && chg <= 18 ? 3 : chg > 18 ? 1 : 0) +
-      Math.min(dayValIdr / 2_000_000_000, 5);
+      Math.min(volRatio, 12) * 3.2 +
+      microCapBonus +
+      (chg >= -1 && chg <= 18 ? 3 : chg > 18 ? 1 : 0) +
+      Math.min(dayValIdr / 2_000_000_000, 4);
 
     const prev = scored.get(sym) ?? -1;
     if (rankScore > prev) scored.set(sym, rankScore);
@@ -395,7 +778,7 @@ async function discoverSmallCapShellWakeups(
 
   return Array.from(scored.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 36)
+    .slice(0, 48)
     .map(([sym]) => sym);
 }
 
@@ -403,7 +786,8 @@ function evaluateStage1Weekly(
   symbol: string,
   bars: WeeklyBar[],
   longName: string | null,
-  forceInclude = false
+  forceInclude = false,
+  dailyProbe: DailyStealthProbeResult | null = null
 ): Stage1Metrics | null {
   if (bars.length < 30) return null;
 
@@ -549,18 +933,34 @@ function evaluateStage1Weekly(
     ret20wPct >= -5 &&
     ret20wPct <= 85;
 
-  const status: StealthBaseStatus | null = isActive
+  let status: StealthBaseStatus | null = isActive
     ? 'TRIGGER_AKTIF'
     : isWatchBase
       ? 'SIAGA_BASE'
       : null;
+
+  let stealthPatternType: StealthBasePatternType = 'WEEKLY_BASE';
+
+  if (dailyProbe?.patternType === 'AWAKENING_BREAKOUT') {
+    status = 'TRIGGER_AKTIF';
+    stealthPatternType = 'AWAKENING_BREAKOUT';
+  } else if (dailyProbe?.patternType === 'STEALTH_PROBE' && !isActive) {
+    status = 'SIAGA_BASE';
+    stealthPatternType = 'STEALTH_PROBE';
+  }
 
   if (!status && !forceInclude) return null;
 
   let convictionStage: StealthBaseConvictionStage = 'SIAGA_BASE';
   let convictionLabel = 'Siaga Base · Volume Mulai Bangun';
 
-  if (isActive) {
+  if (stealthPatternType === 'AWAKENING_BREAKOUT' && dailyProbe) {
+    convictionStage = 'AWAKENING_PRA_BERITA';
+    convictionLabel = `Cangkang Bangun Pra-Berita · Breakout Rp ${dailyProbe.boxHigh60d.toLocaleString('id-ID')} (${dailyProbe.awakeningVolRatio}x Vol)`;
+  } else if (stealthPatternType === 'STEALTH_PROBE' && dailyProbe) {
+    convictionStage = 'STEALTH_PROBE_KOTAK';
+    convictionLabel = `Stealth Probe (${dailyProbe.probeCount60d}× Hijau) · Kotak Rp ${dailyProbe.boxLow60d.toLocaleString('id-ID')}–${dailyProbe.boxHigh60d.toLocaleString('id-ID')}`;
+  } else if (isActive) {
     if (
       weeksInZone >= 3 &&
       (gainSinceFirstTriggerPct ?? 0) >= 4 &&
@@ -579,36 +979,40 @@ function evaluateStage1Weekly(
     }
   }
 
-  const stage1Checks: ConfluenceCheck[] = [
-    {
-      label: '1. Volume Bangun dari Tidur (Vol 4M >= 1,8x Rata-Rata 20M)',
-      passed: volWakeOk,
-      detail: `Volume rata-rata 4 minggu ${volSurge4wVs20w.toFixed(2)}x dibanding 20 minggu sebelumnya${
-        firstTriggerDate ? ` (pertama menyala ${firstTriggerDate})` : ''
-      }.`,
-    },
-    {
-      label: '2. Dominasi Akumulasi Mingguan (Up/Down Volume 8M >= 1,6x)',
-      passed: udAccumOk,
-      detail: `Rasio volume minggu naik vs minggu turun (8 minggu): ${upDownVolRatio8w.toFixed(2)}x.`,
-    },
-    {
-      label: '3. Struktur Tren Mingguan Aktif (Di Atas EMA10 & EMA20 Mingguan)',
-      passed: trendOk,
-      detail: `Harga Rp ${last.close.toLocaleString('id-ID')} vs EMA10M Rp ${ema10w.toLocaleString('id-ID')} & EMA20M Rp ${ema20w.toLocaleString('id-ID')}${
-        weeksInZone >= 2 ? ` · Bertahan ${weeksInZone} minggu beruntun di atas EMA20M` : ''
-      }.`,
-    },
-    {
-      label: '4. Masih di Zona Dasar / Awal Tren (Belum Parabolik)',
-      passed: baseZoneOk,
-      detail: `Posisi +${gainFrom52wLowPct.toFixed(1)}% dari 52W Low (Rp ${low52w.toLocaleString('id-ID')}) · Return 20M: ${ret20wPct >= 0 ? '+' : ''}${ret20wPct.toFixed(1)}%${
-        gainSinceFirstTriggerPct !== null
-          ? ` · Progres sejak trigger: ${gainSinceFirstTriggerPct >= 0 ? '+' : ''}${gainSinceFirstTriggerPct.toFixed(1)}%`
-          : ''
-      }.`,
-    },
-  ];
+  const stage1Checks: ConfluenceCheck[] =
+    (stealthPatternType === 'STEALTH_PROBE' || stealthPatternType === 'AWAKENING_BREAKOUT') &&
+    dailyProbe
+      ? dailyProbe.checks
+      : [
+          {
+            label: '1. Volume Bangun dari Tidur (Vol 4M >= 1,8x Rata-Rata 20M)',
+            passed: volWakeOk,
+            detail: `Volume rata-rata 4 minggu ${volSurge4wVs20w.toFixed(2)}x dibanding 20 minggu sebelumnya${
+              firstTriggerDate ? ` (pertama menyala ${firstTriggerDate})` : ''
+            }.`,
+          },
+          {
+            label: '2. Dominasi Akumulasi Mingguan (Up/Down Volume 8M >= 1,6x)',
+            passed: udAccumOk,
+            detail: `Rasio volume minggu naik vs minggu turun (8 minggu): ${upDownVolRatio8w.toFixed(2)}x.`,
+          },
+          {
+            label: '3. Struktur Tren Mingguan Aktif (Di Atas EMA10 & EMA20 Mingguan)',
+            passed: trendOk,
+            detail: `Harga Rp ${last.close.toLocaleString('id-ID')} vs EMA10M Rp ${ema10w.toLocaleString('id-ID')} & EMA20M Rp ${ema20w.toLocaleString('id-ID')}${
+              weeksInZone >= 2 ? ` · Bertahan ${weeksInZone} minggu beruntun di atas EMA20M` : ''
+            }.`,
+          },
+          {
+            label: '4. Masih di Zona Dasar / Awal Tren (Belum Parabolik)',
+            passed: baseZoneOk,
+            detail: `Posisi +${gainFrom52wLowPct.toFixed(1)}% dari 52W Low (Rp ${low52w.toLocaleString('id-ID')}) · Return 20M: ${ret20wPct >= 0 ? '+' : ''}${ret20wPct.toFixed(1)}%${
+              gainSinceFirstTriggerPct !== null
+                ? ` · Progres sejak trigger: ${gainSinceFirstTriggerPct >= 0 ? '+' : ''}${gainSinceFirstTriggerPct.toFixed(1)}%`
+                : ''
+            }.`,
+          },
+        ];
 
   return {
     symbol,
@@ -616,7 +1020,7 @@ function evaluateStage1Weekly(
     bars,
     last,
     prev,
-    changePct,
+    changePct: dailyProbe ? dailyProbe.dayChangePct : changePct,
     ema10w,
     ema20w,
     ema20wSeries,
@@ -630,12 +1034,16 @@ function evaluateStage1Weekly(
     convictionStage,
     convictionLabel,
     weeksInZone,
-    firstTriggerDate,
-    firstTriggerPrice,
+    firstTriggerDate:
+      firstTriggerDate ?? (dailyProbe ? dailyProbe.lastProbeDate : null),
+    firstTriggerPrice:
+      firstTriggerPrice ?? (dailyProbe ? dailyProbe.boxLow60d : null),
     gainSinceFirstTriggerPct,
     higherLowCount,
     stage1Checks,
     stage1Score: stage1Checks.filter((c) => c.passed).length,
+    stealthPatternType,
+    dailyProbe,
   };
 }
 
@@ -650,9 +1058,30 @@ function classifyStage2Fuel(
     meta.marketCapIdr !== null ? Number((meta.marketCapIdr / 1e12).toFixed(2)) : null;
 
   // --- STAGE 2 FUEL SEPARATOR (Prevents normal swing/dividend stocks from mixing with multi-baggers!) ---
+  const isLargeCapOver5T = marketCapTrillionIdr !== null && marketCapTrillionIdr > 5.0;
+  const effectivePatternType: StealthBasePatternType = isLargeCapOver5T
+    ? 'WEEKLY_BASE'
+    : s1.stealthPatternType;
+  const effectiveConvictionStage: StealthBaseConvictionStage =
+    isLargeCapOver5T &&
+    (s1.convictionStage === 'STEALTH_PROBE_KOTAK' ||
+      s1.convictionStage === 'AWAKENING_PRA_BERITA')
+      ? 'SIAGA_BASE'
+      : s1.convictionStage;
+  const effectiveConvictionLabel =
+    isLargeCapOver5T &&
+    (s1.convictionStage === 'STEALTH_PROBE_KOTAK' ||
+      s1.convictionStage === 'AWAKENING_PRA_BERITA')
+      ? 'Siaga Base · Volume Mulai Bangun'
+      : s1.convictionLabel;
+
   const isSmallShellCap = marketCapTrillionIdr !== null && marketCapTrillionIdr <= 5.0;
+  const isCleanShellDebt = meta.derRatio === null || meta.derRatio <= 1.5;
   const isTightInsider = meta.insiderPct !== null && meta.insiderPct >= 55;
+  const isPreCatalystProbeOrAwakening =
+    effectivePatternType === 'STEALTH_PROBE' || effectivePatternType === 'AWAKENING_BREAKOUT';
   const isBackdoorShell =
+    (isPreCatalystProbeOrAwakening && (isSmallShellCap || marketCapTrillionIdr === null) && isCleanShellDebt) ||
     (isSmallShellCap && (isTightInsider || hasCorporateNews || discoverySource === 'AUTO_SHELL_BEI')) ||
     (hasCorporateNews && (marketCapTrillionIdr === null || marketCapTrillionIdr <= 10));
 
@@ -673,26 +1102,46 @@ function classifyStage2Fuel(
   let stage2Reason: string;
   let actionGuide: string;
 
+  const dp = isLargeCapOver5T ? null : s1.dailyProbe;
   const readinessPrefix =
-    s1.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
-      ? `Arah naik sudah terkonfirmasi ${s1.weeksInZone} minggu (${s1.gainSinceFirstTriggerPct !== null ? `${s1.gainSinceFirstTriggerPct >= 0 ? '+' : ''}${s1.gainSinceFirstTriggerPct.toFixed(1)}%` : ''} sejak ${s1.firstTriggerDate}) — masuk titik keyakinan untuk cicil bertahap. `
-      : s1.convictionStage === 'TERKONFIRMASI_BERTAHAN'
-        ? `Sudah bertahan ${s1.weeksInZone} minggu di atas EMA20M sejak ${s1.firstTriggerDate} — pantau kelanjutan 1 minggu lagi atau cicil kecil. `
-        : s1.convictionStage === 'BARU_MASUK'
-          ? 'Baru menyala minggu ini — tandai di watchlist dan pantau 1–2 minggu apakah mampu bertahan di atas EMA20M. '
-          : 'Volume mulai menggeliat di base — terus pantau hingga menembus syarat penuh. ';
+    effectiveConvictionStage === 'AWAKENING_PRA_BERITA' && dp
+      ? `FASE B — Cangkang Bangun Pra-Berita! Menembus atap kotak Rp ${dp.boxHigh60d.toLocaleString('id-ID')} (Vol ${dp.awakeningVolRatio}x tidur, nilai Rp ${(dp.awakeningDayValIdr / 1e9).toFixed(2)} M) setelah ${dp.probeCount60d}× stealth probe. `
+      : effectiveConvictionStage === 'STEALTH_PROBE_KOTAK' && dp
+        ? `FASE A — Stealth Probe Pra-Katalis (Pola IDEA Jul–Agu)! Terekam ${dp.probeCount60d}× ledakan volume hijau (maks ${dp.probeMaxVolRatio}x) di kotak tidur Rp ${dp.boxLow60d.toLocaleString('id-ID')}–Rp ${dp.boxHigh60d.toLocaleString('id-ID')} (${dp.boxRangePct60d}%), sementara hari merah kering. `
+        : effectiveConvictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
+          ? `Arah naik sudah terkonfirmasi ${s1.weeksInZone} minggu (${s1.gainSinceFirstTriggerPct !== null ? `${s1.gainSinceFirstTriggerPct >= 0 ? '+' : ''}${s1.gainSinceFirstTriggerPct.toFixed(1)}%` : ''} sejak ${s1.firstTriggerDate}) — masuk titik keyakinan untuk cicil bertahap. `
+          : effectiveConvictionStage === 'TERKONFIRMASI_BERTAHAN'
+            ? `Sudah bertahan ${s1.weeksInZone} minggu di atas EMA20M sejak ${s1.firstTriggerDate} — pantau kelanjutan 1 minggu lagi atau cicil kecil. `
+            : effectiveConvictionStage === 'BARU_MASUK'
+              ? 'Baru menyala minggu ini — tandai di watchlist dan pantau 1–2 minggu apakah mampu bertahan di atas EMA20M. '
+              : 'Volume mulai menggeliat di base — terus pantau hingga menembus syarat penuh. ';
 
-  if (isBackdoorShell && !isCompounderFundamental) {
+  if (isBackdoorShell && (!isCompounderFundamental || isPreCatalystProbeOrAwakening)) {
     bucket = 'BACKDOOR_CANGKANG';
-    bucketLabel = 'Keranjang A: Calon Cangkang / Backdoor (Pola MGLV/PACK/DNET)';
+    bucketLabel =
+      effectivePatternType === 'AWAKENING_BREAKOUT'
+        ? 'Keranjang A · Cangkang Bangun Pra-Berita (Pola IDEA 10 Sept)'
+        : effectivePatternType === 'STEALTH_PROBE'
+          ? 'Keranjang A · Stealth Probe Kotak Tidur (Pola IDEA Jul–Agu)'
+          : 'Keranjang A: Calon Cangkang / Backdoor (Pola MGLV/PACK/DNET)';
+    const derTag = meta.derRatio !== null ? ` · DER ${meta.derRatio.toFixed(2)}x` : '';
     const sourceTag =
-      discoverySource === 'AUTO_SHELL_BEI'
-        ? ' · Terdeteksi otomatis pra-berita (di luar 108 saham utama)'
-        : hasCorporateNews
-          ? ' · Ada berita aksi korporasi aktif'
-          : ' · Pra-berita (cek Broker Summary & KSEI >=5%)';
-    stage2Reason = `MCap kecil (${marketCapTrillionIdr !== null ? `Rp ${marketCapTrillionIdr.toFixed(2)} T` : 'N/A'}) · Insider ${meta.insiderPct !== null ? `${meta.insiderPct.toFixed(1)}%` : 'N/A'}${sourceTag}.`;
-    actionGuide = `${readinessPrefix}Porsi spekulatif kecil terukur, cek Pasar Negosiasi/KSEI di sekuritas, dan WAJIB pasang Cut Loss ketat di bawah EMA20 Mingguan.`;
+      effectivePatternType === 'STEALTH_PROBE' && dp
+        ? ` · ${dp.probeCount60d}× Probe Hijau di Kotak Rp ${dp.boxLow60d.toLocaleString('id-ID')}–${dp.boxHigh60d.toLocaleString('id-ID')}`
+        : effectivePatternType === 'AWAKENING_BREAKOUT' && dp
+          ? ` · Breakout Atap Rp ${dp.boxHigh60d.toLocaleString('id-ID')} (${dp.awakeningVolRatio}x Vol)`
+          : discoverySource === 'AUTO_SHELL_BEI'
+            ? ' · Terdeteksi otomatis pra-berita (di luar 108 saham utama)'
+            : hasCorporateNews
+              ? ' · Ada berita aksi korporasi aktif'
+              : ' · Pra-berita (cek Broker Summary & KSEI >=5%)';
+    stage2Reason = `MCap kecil (${marketCapTrillionIdr !== null ? `Rp ${marketCapTrillionIdr.toFixed(2)} T` : 'Mikro/Kecil'})${derTag} · Insider ${meta.insiderPct !== null ? `${meta.insiderPct.toFixed(1)}%` : 'N/A'}${sourceTag}.`;
+    actionGuide =
+      effectivePatternType === 'STEALTH_PROBE' && dp
+        ? `${readinessPrefix}Pantau ketat atau cicil sangat kecil di dekat lantai kotak Rp ${dp.boxLow60d.toLocaleString('id-ID')}; konfirmasi tambah muatan jika breakout atap Rp ${dp.boxHigh60d.toLocaleString('id-ID')} dengan nilai >Rp 800 Jt. WAJIB Cut Loss jika jebol di bawah lantai kotak.`
+        : effectivePatternType === 'AWAKENING_BREAKOUT' && dp
+          ? `${readinessPrefix}Titik awal spekulatif sebelum berita keluar (porsi kecil maks 3–5% modal). Cek Broker Summary & keterbukaan KSEI/Negosiasi, dan WAJIB Cut Loss jika kembali jebol ke dalam kotak di bawah Rp ${roundToBeiTick(dp.boxLow60d * 0.97, 'floor').toLocaleString('id-ID')}.`
+          : `${readinessPrefix}Porsi spekulatif kecil terukur, cek Pasar Negosiasi/KSEI di sekuritas, dan WAJIB pasang Cut Loss ketat di bawah EMA20 Mingguan.`;
   } else if (isCompounderFundamental) {
     bucket = 'COMPOUNDER_FUNDAMENTAL';
     bucketLabel = 'Keranjang B: Calon Compounder Fundamental (Pola CPIN/UNTR Awal)';
@@ -717,28 +1166,39 @@ function classifyStage2Fuel(
   }
 
   const recentLow8w = Math.min(...s1.bars.slice(-8).map((b) => b.low));
-  const trailingStopWeeklyEma20 = roundToBeiTick(s1.ema20w * 0.98, 'floor');
-  const cutLossBase = roundToBeiTick(Math.min(recentLow8w * 0.98, s1.ema20w * 0.94), 'floor');
+  const trailingStopWeeklyEma20 =
+    dp && effectivePatternType === 'STEALTH_PROBE'
+      ? roundToBeiTick(dp.boxLow60d * 0.96, 'floor')
+      : roundToBeiTick(s1.ema20w * 0.98, 'floor');
+  const cutLossBase =
+    dp && (effectivePatternType === 'STEALTH_PROBE' || effectivePatternType === 'AWAKENING_BREAKOUT')
+      ? roundToBeiTick(dp.boxLow60d * 0.96, 'floor')
+      : roundToBeiTick(Math.min(recentLow8w * 0.98, s1.ema20w * 0.94), 'floor');
 
-  const status: StealthBaseStatus = s1.status ?? 'SIAGA_BASE';
+  const status: StealthBaseStatus = isLargeCapOver5T && s1.stealthPatternType !== 'WEEKLY_BASE'
+    ? 'SIAGA_BASE'
+    : (s1.status ?? 'SIAGA_BASE');
   const statusLabel =
-    s1.status === 'TRIGGER_AKTIF'
-      ? s1.convictionLabel
-      : s1.status === 'SIAGA_BASE'
-        ? 'Siaga Base (Mulai Menggeliat)'
-        : 'Belum Memenuhi Tahap 1';
+    effectivePatternType === 'AWAKENING_BREAKOUT' || effectivePatternType === 'STEALTH_PROBE'
+      ? effectiveConvictionLabel
+      : status === 'TRIGGER_AKTIF'
+        ? effectiveConvictionLabel
+        : status === 'SIAGA_BASE'
+          ? 'Siaga Base (Mulai Menggeliat)'
+          : 'Belum Memenuhi Tahap 1';
 
   return {
     symbol: s1.symbol,
     name: known?.name ?? s1.longName ?? `PT ${s1.symbol} Tbk`,
     sector: known?.sector ?? meta.sector ?? 'Bursa Efek Indonesia',
-    lastDate: s1.last.date,
-    lastPrice: s1.last.close,
+    lastDate: dp ? dp.lastDate : s1.last.date,
+    lastPrice: dp ? dp.lastClose : s1.last.close,
     changePct: s1.changePct,
     status,
     statusLabel,
-    convictionStage: s1.convictionStage,
-    convictionLabel: s1.convictionLabel,
+    convictionStage: effectiveConvictionStage,
+    convictionLabel: effectiveConvictionLabel,
+    stealthPatternType: effectivePatternType,
     weeksInZone: s1.weeksInZone,
     firstTriggerDate: s1.firstTriggerDate,
     firstTriggerPrice: s1.firstTriggerPrice,
@@ -755,6 +1215,15 @@ function classifyStage2Fuel(
     high52w: s1.high52w,
     gainFrom52wLowPct: s1.gainFrom52wLowPct,
     ret20wPct: s1.ret20wPct,
+    probeCount60d: dp?.probeCount60d,
+    probeMaxVolRatio: dp?.probeMaxVolRatio,
+    probeGreenVsRedVolRatio: dp?.probeGreenVsRedVolRatio,
+    lastProbeDate: dp?.lastProbeDate,
+    boxLow60d: dp?.boxLow60d,
+    boxHigh60d: dp?.boxHigh60d,
+    boxRangePct60d: dp?.boxRangePct60d,
+    boxFloorHigherLow: dp?.boxFloorHigherLow,
+    awakeningDayValIdr: dp?.awakeningDayValIdr,
     marketCapTrillionIdr,
     insiderPct: meta.insiderPct,
     peRatio: meta.peRatio,
@@ -808,15 +1277,26 @@ export async function scanStealthBaseRadar(
     const symbolSet = new Set<string>([...universeSet, ...corpSet, ...autoShellSet]);
     const allSymbols = Array.from(symbolSet);
 
-    // Stage 1: Fast parallel weekly scan across 108 liquid + corporate news + auto-discovered small-cap shells (18 concurrent)
+    // Stage 1: Fast parallel scan (2Y Weekly + Daily 6M Stealth Probe for auto-shells, corporate news & small-caps)
+    const probeScanSet = new Set<string>([...autoShellSet, ...corpSet]);
+    // Also include non-bluechip tickers from IDX_UNIVERSE so small/mid-cap Stealth Probes in core universe are caught
+    for (const u of IDX_UNIVERSE) {
+      if (probeScanSet.size >= 115) break;
+      probeScanSet.add(u.symbol);
+    }
+
     const stage1Survivors: Stage1Metrics[] = [];
     for (let i = 0; i < allSymbols.length; i += 18) {
       const batch = allSymbols.slice(i, i + 18);
       const settled = await Promise.all(
         batch.map(async (sym) => {
-          const data = await fetchYahoo2yWeekly(sym);
-          if (!data) return null;
-          return evaluateStage1Weekly(sym, data.bars, data.longName, false);
+          const [weeklyData, dailyData] = await Promise.all([
+            fetchYahoo2yWeekly(sym),
+            probeScanSet.has(sym) ? fetchYahoo6mDaily(sym) : Promise.resolve(null),
+          ]);
+          if (!weeklyData) return null;
+          const dailyProbe = dailyData ? evaluateDailyStealthProbe(dailyData.bars) : null;
+          return evaluateStage1Weekly(sym, weeklyData.bars, weeklyData.longName, false, dailyProbe);
         })
       );
       for (const item of settled) {
@@ -825,13 +1305,15 @@ export async function scanStealthBaseRadar(
     }
 
     const convictionRank: Record<StealthBaseConvictionStage, number> = {
-      SIAP_EKSEKUSI_ARAH_JELAS: 4,
-      TERKONFIRMASI_BERTAHAN: 3,
+      SIAP_EKSEKUSI_ARAH_JELAS: 6,
+      AWAKENING_PRA_BERITA: 5,
+      TERKONFIRMASI_BERTAHAN: 4,
+      STEALTH_PROBE_KOTAK: 3,
       BARU_MASUK: 2,
       SIAGA_BASE: 1,
     };
 
-    // Prioritize clear multi-week direction & active triggers first, capped to top 24 for fast Stage-2 enrichment
+    // Prioritize clear multi-week direction, Awakening Breakouts, and Stealth Probes first (top 30 for Stage-2 enrichment)
     stage1Survivors.sort((a, b) => {
       const cDiff = convictionRank[b.convictionStage] - convictionRank[a.convictionStage];
       if (cDiff !== 0) return cDiff;
@@ -839,7 +1321,7 @@ export async function scanStealthBaseRadar(
       if (b.stage1Score !== a.stage1Score) return b.stage1Score - a.stage1Score;
       return b.volSurge4wVs20w - a.volSurge4wVs20w;
     });
-    const topStage1 = stage1Survivors.slice(0, 24);
+    const topStage1 = stage1Survivors.slice(0, 30);
 
     // Stage 2: Enrich survivors with MCap, Insider %, Revenue/Earnings Growth, ROE, PER, DER
     const candidates: StealthBaseCandidate[] = [];
@@ -879,7 +1361,7 @@ export async function scanStealthBaseRadar(
       cached: false,
       stale: false,
       provider:
-        'Yahoo Finance 2Y Weekly + Auto-Discovery Cangkang Pra-Berita Seluruh BEI + Pemisah Bahan Bakar',
+        'Yahoo Finance 2Y Weekly + 6M Daily Stealth Probe (Cangkang Rp 30M–5T) + Pemisah Bahan Bakar',
       totalScanned: allSymbols.length,
       autoShellScannedCount: autoShellSymbols.length,
       summary: {
@@ -889,6 +1371,10 @@ export async function scanStealthBaseRadar(
           (c) => c.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
         ).length,
         multiWeekConfirmedCount: candidates.filter((c) => c.weeksInZone >= 2).length,
+        stealthProbeCount: candidates.filter((c) => c.stealthPatternType === 'STEALTH_PROBE').length,
+        awakeningBreakoutCount: candidates.filter(
+          (c) => c.stealthPatternType === 'AWAKENING_BREAKOUT'
+        ).length,
         autoShellDiscoveredCount: candidates.filter((c) => c.discoverySource === 'AUTO_SHELL_BEI')
           .length,
         backdoorBucketCount: candidates.filter((c) => c.bucket === 'BACKDOOR_CANGKANG').length,
@@ -910,7 +1396,7 @@ export async function scanStealthBaseRadar(
       scannedAt: new Date().toISOString(),
       cached: false,
       stale: true,
-      provider: 'Yahoo Finance Weekly',
+      provider: 'Yahoo Finance Weekly + Daily Stealth Probe',
       totalScanned: IDX_UNIVERSE.length,
       autoShellScannedCount: 0,
       summary: {
@@ -918,6 +1404,8 @@ export async function scanStealthBaseRadar(
         watchBaseCount: 0,
         directionClearCount: 0,
         multiWeekConfirmedCount: 0,
+        stealthProbeCount: 0,
+        awakeningBreakoutCount: 0,
         autoShellDiscoveredCount: 0,
         backdoorBucketCount: 0,
         compounderBucketCount: 0,
@@ -933,16 +1421,18 @@ export async function auditSingleStealthBase(
 ): Promise<StealthBaseCandidate> {
   const symbol = normalizeIdxSymbol(rawSymbol);
   if (!symbol) {
-    throw new Error('Kode saham IDX tidak valid. Masukkan 4 huruf (contoh: ACES, PACK, UNTR).');
+    throw new Error('Kode saham IDX tidak valid. Masukkan 4 huruf (contoh: ACES, PACK, IDEA).');
   }
-  const [weekly, session] = await Promise.all([
+  const [weekly, daily, session] = await Promise.all([
     fetchYahoo2yWeekly(symbol),
+    fetchYahoo6mDaily(symbol),
     getYahooCrumbSession(),
   ]);
   if (!weekly || weekly.bars.length < 30) {
     throw new Error(`Data mingguan 2 tahun untuk saham ${symbol} tidak tersedia di BEI.`);
   }
-  const s1 = evaluateStage1Weekly(symbol, weekly.bars, weekly.longName, true);
+  const dailyProbe = daily ? evaluateDailyStealthProbe(daily.bars) : null;
+  const s1 = evaluateStage1Weekly(symbol, weekly.bars, weekly.longName, true, dailyProbe);
   if (!s1) {
     throw new Error(`Data mingguan ${symbol} belum cukup untuk evaluasi Stealth Base.`);
   }

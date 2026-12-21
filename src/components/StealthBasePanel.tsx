@@ -51,8 +51,12 @@ function getConvictionTextClass(stage: StealthBaseConvictionStage): string {
   switch (stage) {
     case 'SIAP_EKSEKUSI_ARAH_JELAS':
       return 'font-bold text-emerald-700 dark:text-emerald-400';
+    case 'AWAKENING_PRA_BERITA':
+      return 'font-bold text-violet-700 dark:text-violet-400';
     case 'TERKONFIRMASI_BERTAHAN':
       return 'font-semibold text-blue-700 dark:text-blue-400';
+    case 'STEALTH_PROBE_KOTAK':
+      return 'font-semibold text-amber-700 dark:text-amber-400';
     case 'BARU_MASUK':
       return 'font-semibold text-amber-700 dark:text-amber-400';
     case 'SIAGA_BASE':
@@ -64,8 +68,12 @@ function getConvictionShortTitle(item: StealthBaseCandidate): string {
   switch (item.convictionStage) {
     case 'SIAP_EKSEKUSI_ARAH_JELAS':
       return `Arah Jelas · ${item.weeksInZone} Minggu`;
+    case 'AWAKENING_PRA_BERITA':
+      return `Fase B: Cangkang Bangun (${item.probeMaxVolRatio ?? 0}x Vol)`;
     case 'TERKONFIRMASI_BERTAHAN':
       return `Bertahan ${item.weeksInZone} Minggu`;
+    case 'STEALTH_PROBE_KOTAK':
+      return `Fase A: Stealth Probe (${item.probeCount60d ?? 0}× Hijau)`;
     case 'BARU_MASUK':
       return 'Baru Masuk (Minggu 1)';
     case 'SIAGA_BASE':
@@ -224,6 +232,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
 
   const [bucketFilter, setBucketFilter] = useState<BucketFilter>('ALL');
   const [preNewsOnly, setPreNewsOnly] = useState(false);
+  const [probeOnly, setProbeOnly] = useState(false);
   const [affordableOnly, setAffordableOnly] = useState<boolean>(() => {
     try {
       return localStorage.getItem('pilar_idx_under2m_v1') === '1';
@@ -317,6 +326,8 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
               directionClearCount:
                 audited.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS' ? 1 : 0,
               multiWeekConfirmedCount: audited.weeksInZone >= 2 ? 1 : 0,
+              stealthProbeCount: audited.stealthPatternType === 'STEALTH_PROBE' ? 1 : 0,
+              awakeningBreakoutCount: audited.stealthPatternType === 'AWAKENING_BREAKOUT' ? 1 : 0,
               autoShellDiscoveredCount: audited.discoverySource === 'AUTO_SHELL_BEI' ? 1 : 0,
               backdoorBucketCount: audited.bucket === 'BACKDOOR_CANGKANG' ? 1 : 0,
               compounderBucketCount: audited.bucket === 'COMPOUNDER_FUNDAMENTAL' ? 1 : 0,
@@ -339,6 +350,11 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
               (c) => c.convictionStage === 'SIAP_EKSEKUSI_ARAH_JELAS'
             ).length,
             multiWeekConfirmedCount: nextList.filter((c) => c.weeksInZone >= 2).length,
+            stealthProbeCount: nextList.filter((c) => c.stealthPatternType === 'STEALTH_PROBE')
+              .length,
+            awakeningBreakoutCount: nextList.filter(
+              (c) => c.stealthPatternType === 'AWAKENING_BREAKOUT'
+            ).length,
             autoShellDiscoveredCount: nextList.filter(
               (c) => c.discoverySource === 'AUTO_SHELL_BEI'
             ).length,
@@ -351,6 +367,7 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
       });
       setBucketFilter('ALL');
       setPreNewsOnly(false);
+      setProbeOnly(false);
       setSelectedSymbol(audited.symbol);
       setAuditQuery('');
     } catch (err) {
@@ -366,9 +383,16 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
     if (preNewsOnly) {
       list = list.filter((c) => c.discoverySource === 'AUTO_SHELL_BEI');
     }
+    if (probeOnly) {
+      list = list.filter(
+        (c) =>
+          c.stealthPatternType === 'STEALTH_PROBE' ||
+          c.stealthPatternType === 'AWAKENING_BREAKOUT'
+      );
+    }
     if (bucketFilter === 'ALL') return list;
     return list.filter((c) => c.bucket === bucketFilter);
-  }, [data, bucketFilter, affordableOnly, preNewsOnly]);
+  }, [data, bucketFilter, affordableOnly, preNewsOnly, probeOnly]);
 
   const selected = useMemo(() => {
     if (!data || data.candidates.length === 0) return null;
@@ -410,27 +434,27 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
 
           <div className="p-4 sm:p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Arah Jelas (≥3M) / Bertahan ≥2M
+              Stealth Probe / Cangkang Bangun
             </p>
-            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-700 dark:text-blue-400">
+            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-violet-700 dark:text-violet-400">
               {loading
                 ? '—'
-                : `${data?.summary.directionClearCount ?? 0} / ${data?.summary.multiWeekConfirmedCount ?? 0}`}
+                : `${data?.summary.stealthProbeCount ?? 0} / ${data?.summary.awakeningBreakoutCount ?? 0}`}
             </p>
             <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Dipantau terus sampai arah naik terkonfirmasi
+              Pola IDEA Jul–Sep (Kotak Tidur + Probe Hijau Pra-Berita)
             </p>
           </div>
 
           <div className="flex flex-col justify-between p-4 sm:p-5">
             <div>
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Trigger Aktif / Siaga Base
+                Arah Jelas (≥3M) / Trigger Aktif
               </p>
               <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
                 {loading
                   ? '—'
-                  : `${data?.summary.activeTriggerCount ?? 0} / ${data?.summary.watchBaseCount ?? 0}`}
+                  : `${data?.summary.directionClearCount ?? 0} / ${data?.summary.activeTriggerCount ?? 0}`}
               </p>
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
@@ -456,10 +480,10 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
         <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
           <div className="p-5 lg:col-span-7">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Pemantau Multi-Minggu + Auto-Discovery Cangkang Pra-Berita Seluruh BEI
+              Pemantau Multi-Minggu + Detektor Pra-Katalis Stealth Probe (Pola IDEA Jul–Sep)
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Memindai otomatis 108 saham likuid, emiten berita korporasi, <strong>plus saham cangkang kecil seluruh BEI (MCap ≤ Rp 5 T)</strong> yang volumenya tiba-tiba bangun sebelum berita keluar. Setiap saham yang masuk zona terus dipantau hingga 20 minggu ke belakang: dari <strong>Baru Masuk (M1)</strong> → <strong>Bertahan 2M</strong> → <strong>Arah Jelas (≥3M naik di atas EMA20M)</strong> sebagai titik keyakinan mulai cicil beli.
+              Memindai otomatis seluruh cangkang kecil BEI mulai <strong>MCap Rp 30 M – Rp 5 T</strong> untuk menangkap dua fase sebelum berita akuisisi keluar: <strong>Fase A (Stealth Probe)</strong> saat harga dijaga di kotak tidur namun muncul ≥2× lonjakan volume hijau ≥2,6× sementara hari merah kering, dan <strong>Fase B (Cangkang Bangun)</strong> saat menembus atap kotak dengan nilai transaksi ≥ Rp 800 Jt.
             </p>
           </div>
 
@@ -545,6 +569,20 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
               }`}
             >
               {affordableOnly ? '✓ Modal < 2 Jt (≤ Rp 3.000)' : 'Modal < 2 Jt (≤ Rp 3.000)'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setProbeOnly((p) => !p)}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                probeOnly
+                  ? 'border-violet-600 bg-violet-50 text-violet-800 dark:border-violet-500/70 dark:bg-violet-950/50 dark:text-violet-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {probeOnly
+                ? `✓ Stealth Probe & Bangun (${(data?.summary.stealthProbeCount ?? 0) + (data?.summary.awakeningBreakoutCount ?? 0)})`
+                : `Stealth Probe & Bangun (${(data?.summary.stealthProbeCount ?? 0) + (data?.summary.awakeningBreakoutCount ?? 0)})`}
             </button>
 
             <button
@@ -681,9 +719,14 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                           {getConvictionShortTitle(item)}
                         </div>
                         <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                          {item.firstTriggerDate && item.firstTriggerPrice
-                            ? `Sejak ${item.firstTriggerDate} (${formatRp(item.firstTriggerPrice)} → ${formatSignedPct(item.gainSinceFirstTriggerPct ?? 0)})`
-                            : `Tahap 1: ${item.stage1Score}/${item.stage1Total} · +${item.gainFrom52wLowPct.toFixed(0)}% Low`}
+                          {(item.stealthPatternType === 'STEALTH_PROBE' ||
+                            item.stealthPatternType === 'AWAKENING_BREAKOUT') &&
+                          item.boxLow60d &&
+                          item.boxHigh60d
+                            ? `Kotak ${formatRp(item.boxLow60d)}–${formatRp(item.boxHigh60d)} (${item.boxRangePct60d ?? 0}%) · Maks ${item.probeMaxVolRatio ?? 0}x Vol`
+                            : item.firstTriggerDate && item.firstTriggerPrice
+                              ? `Sejak ${item.firstTriggerDate} (${formatRp(item.firstTriggerPrice)} → ${formatSignedPct(item.gainSinceFirstTriggerPct ?? 0)})`
+                              : `Tahap 1: ${item.stage1Score}/${item.stage1Total} · +${item.gainFrom52wLowPct.toFixed(0)}% Low`}
                         </div>
                       </td>
 
@@ -833,9 +876,15 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Return 20 Minggu</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {selected.boxLow60d && selected.boxHigh60d
+                      ? 'Kotak Tidur 45H & Probe'
+                      : 'Return 20 Minggu'}
+                  </p>
                   <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {formatSignedPct(selected.ret20wPct)}
+                    {selected.boxLow60d && selected.boxHigh60d
+                      ? `${formatRp(selected.boxLow60d)}–${formatRp(selected.boxHigh60d)} (${selected.probeCount60d ?? 0}× · ${selected.probeMaxVolRatio ?? 0}x)`
+                      : formatSignedPct(selected.ret20wPct)}
                   </p>
                 </div>
               </div>
@@ -845,7 +894,11 @@ export function StealthBasePanel({ onInspectSymbol }: StealthBasePanelProps) {
               <div>
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Tahap 1 — 4 Indikator Volume Dasar Mingguan
+                    {selected.stealthPatternType === 'STEALTH_PROBE'
+                      ? 'Tahap 1 — 4 Indikator Stealth Probe Kotak Tidur (Pola IDEA Jul–Agu)'
+                      : selected.stealthPatternType === 'AWAKENING_BREAKOUT'
+                        ? 'Tahap 1 — 4 Indikator Cangkang Bangun Pra-Berita (Pola IDEA 10 Sept)'
+                        : 'Tahap 1 — 4 Indikator Volume Dasar Mingguan'}
                   </h4>
                   <span className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100">
                     {selected.stage1Score}/{selected.stage1Total} Lulus
