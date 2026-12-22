@@ -1298,8 +1298,8 @@ export async function scanStealthBaseRadar(
     }
 
     const stage1Survivors: Stage1Metrics[] = [];
-    for (let i = 0; i < allSymbols.length; i += 18) {
-      const batch = allSymbols.slice(i, i + 18);
+    for (let i = 0; i < allSymbols.length; i += 10) {
+      const batch = allSymbols.slice(i, i + 10);
       const settled = await Promise.all(
         batch.map(async (sym) => {
           const [weeklyData, dailyData] = await Promise.all([

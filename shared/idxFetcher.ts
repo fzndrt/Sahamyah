@@ -1509,17 +1509,15 @@ export function buildIntraday5mAlertMessage(
     );
   }
 
-  const stealthProbeLiveCandidates = (report.stealthBaseRadar ?? [])
-    .filter((s) => {
-      if (s.stealthPatternType === 'AWAKENING_BREAKOUT') return true;
-      if (s.stealthPatternType === 'STEALTH_PROBE') {
-        return s.changePct >= 1.5 || ((s.probeCount60d ?? 0) >= 3 && s.changePct >= 0.5);
-      }
-      return false;
-    })
+  const allStealthProbeCandidates = (report.stealthBaseRadar ?? [])
+    .filter(
+      (s) =>
+        s.stealthPatternType === 'AWAKENING_BREAKOUT' ||
+        s.stealthPatternType === 'STEALTH_PROBE'
+    )
     .sort((a, b) => {
-      const aRank = a.stealthPatternType === 'AWAKENING_BREAKOUT' ? 2 : 1;
-      const bRank = b.stealthPatternType === 'AWAKENING_BREAKOUT' ? 2 : 1;
+      const aRank = a.stealthPatternType === 'AWAKENING_BREAKOUT' ? 3 : a.changePct >= 1.5 ? 2 : 1;
+      const bRank = b.stealthPatternType === 'AWAKENING_BREAKOUT' ? 3 : b.changePct >= 1.5 ? 2 : 1;
       if (bRank !== aRank) return bRank - aRank;
       if ((b.probeCount60d ?? 0) !== (a.probeCount60d ?? 0)) {
         return (b.probeCount60d ?? 0) - (a.probeCount60d ?? 0);
@@ -1527,9 +1525,17 @@ export function buildIntraday5mAlertMessage(
       return b.changePct - a.changePct;
     });
 
+  // Trigger gate: only wake up an otherwise silent 5m ping on Fase B breakout or active green Fase A probe
+  const hasActiveStealthTrigger = allStealthProbeCandidates.some(
+    (s) =>
+      s.stealthPatternType === 'AWAKENING_BREAKOUT' ||
+      s.changePct >= 1.5 ||
+      ((s.probeCount60d ?? 0) >= 3 && s.changePct >= 0.5)
+  );
+
   const stealthProbeLiveLines: string[] = [];
   const seenStealth = new Set<string>();
-  for (const s of stealthProbeLiveCandidates) {
+  for (const s of allStealthProbeCandidates) {
     if (seenStealth.has(s.symbol)) continue;
     seenStealth.add(s.symbol);
     const phaseTag =
@@ -1558,7 +1564,7 @@ export function buildIntraday5mAlertMessage(
     liveLines.length === 0 &&
     disclosureBreakLines.length === 0 &&
     hundredXGoldenLines.length === 0 &&
-    stealthProbeLiveLines.length === 0
+    !hasActiveStealthTrigger
   ) {
     return null; // Stay completely silent when no genuinely strong signal is firing
   }
@@ -1595,14 +1601,18 @@ export function buildIntraday5mAlertMessage(
     hundredXGoldenLines.slice(0, 2).forEach((t) => lines.push(t));
     lines.push('  Barbell 100X: Porsi maks 5%/emiten, cicil dekat EMA20 Mingguan, pantau eksekusi korporasi.');
   }
+  lines.push('');
+  lines.push(
+    `[3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (${Math.min(stealthProbeLiveLines.length, 4)}):`
+  );
   if (stealthProbeLiveLines.length > 0) {
-    lines.push('');
-    lines.push(
-      `[3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (${Math.min(stealthProbeLiveLines.length, 4)}):`
-    );
     stealthProbeLiveLines.slice(0, 4).forEach((t) => lines.push(t));
     lines.push(
       '  Strategi Pra-Katalis: Fase B (Cangkang Bangun) = tambah porsi terukur saat jebol atap kotak; Fase A (Stealth Probe) = pantau/cicil sangat kecil dekat lantai kotak. WAJIB CL jika jebol lantai.'
+    );
+  } else {
+    lines.push(
+      '- Belum ada cangkang tidur dengan jejak Stealth Probe / Cangkang Bangun yang memenuhi syarat ketat saat ini.'
     );
   }
   if (rocketLines.length > 0) {
@@ -1707,33 +1717,43 @@ export async function dispatchServerNotifications(text: string): Promise<{
     let sentCount = 0;
     try {
       for (let i = 0; i < tgChunks.length; i++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6500);
-        try {
-          const tgRes = await fetch(
-            `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`,
-            {
-              method: 'POST',
-              signal: controller.signal,
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                chat_id: tgChatId,
-                text: tgChunks[i],
-                disable_web_page_preview: true,
-              }),
+        let ok = false;
+        let lastStatus = 0;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 7500);
+          try {
+            const tgRes = await fetch(
+              `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`,
+              {
+                method: 'POST',
+                signal: controller.signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  chat_id: tgChatId,
+                  text: tgChunks[i],
+                  disable_web_page_preview: true,
+                }),
+              }
+            );
+            lastStatus = tgRes.status;
+            if (tgRes.ok) {
+              ok = true;
+              break;
             }
-          );
-          if (tgRes.ok) {
-            sentCount++;
-          } else {
-            notes.push(`Telegram HTTP ${tgRes.status} (bagian ${i + 1}/${tgChunks.length})`);
-            break;
+          } finally {
+            clearTimeout(timer);
           }
-        } finally {
-          clearTimeout(timer);
+          if (attempt === 0) await sleepMs(1000);
+        }
+        if (ok) {
+          sentCount++;
+        } else {
+          notes.push(`Telegram HTTP ${lastStatus || 'ERR'} (bagian ${i + 1}/${tgChunks.length})`);
+          break;
         }
         if (i < tgChunks.length - 1) {
-          await sleepMs(220);
+          await sleepMs(450);
         }
       }
       telegramParts = sentCount;
@@ -1815,31 +1835,30 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  const [
-    scan,
-    ipoDiscovery,
-    dayTradeScan,
-    acqDiscovery,
-    preSurgeDiscovery,
-    disclosureDiscovery,
-    intradayStealthDiscovery,
-  ] = await Promise.all([
+  // Stagger scans into gentle 2-way waves to prevent Yahoo Finance burst rate-limiting
+  // (7-way Promise.all caused 64s timeouts & dropped Stealth Probe candidates!)
+  const [scan, dayTradeScan] = await Promise.all([
     scanIdxMarket({ forceRefresh: forceDaily }),
-    mode === 'full' ? discoverAndAnalyzeIpos(forceDaily).catch(() => null) : Promise.resolve(null),
     scanIntradayDayTrade(true).catch(() => null),
-    mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
-    scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
-    scanDisclosureImpactRadar(mode === 'full' && forceDaily).catch(() => null),
-    mode === 'intraday' ? scanStealthBaseRadar(false).catch(() => null) : Promise.resolve(null),
   ]);
 
-  const stealthDiscovery =
+  const [preSurgeDiscovery, disclosureDiscovery] = await Promise.all([
+    scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
+    scanDisclosureImpactRadar(mode === 'full' && forceDaily).catch(() => null),
+  ]);
+
+  const [ipoDiscovery, acqDiscovery] =
     mode === 'full'
-      ? await scanStealthBaseRadar(
-          forceDaily,
-          (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
-        ).catch(() => null)
-      : intradayStealthDiscovery;
+      ? await Promise.all([
+          discoverAndAnalyzeIpos(forceDaily).catch(() => null),
+          discoverAcquisitionCandidates(forceDaily).catch(() => null),
+        ])
+      : [null, null];
+
+  const stealthDiscovery = await scanStealthBaseRadar(
+    mode === 'full' && forceDaily,
+    (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
+  ).catch(() => null);
 
   const hundredXDiscovery = await scanHundredXRadar({
     forceRefresh: mode === 'full' && forceDaily,
@@ -2102,40 +2121,61 @@ export async function executeCronScan(
         }))
       : undefined,
     stealthBaseRadar: stealthDiscovery
-      ? stealthDiscovery.candidates.slice(0, 20).map((s) => ({
-          symbol: s.symbol,
-          name: s.name,
-          lastPrice: s.lastPrice,
-          changePct: s.changePct,
-          status: s.status,
-          convictionStage: s.convictionStage,
-          convictionLabel: s.convictionLabel,
-          weeksInZone: s.weeksInZone,
-          firstTriggerDate: s.firstTriggerDate,
-          firstTriggerPrice: s.firstTriggerPrice,
-          gainSinceFirstTriggerPct: s.gainSinceFirstTriggerPct,
-          discoverySource: s.discoverySource,
-          bucket: s.bucket,
-          bucketLabel: s.bucketLabel,
-          volSurge4wVs20w: s.volSurge4wVs20w,
-          upDownVolRatio8w: s.upDownVolRatio8w,
-          gainFrom52wLowPct: s.gainFrom52wLowPct,
-          marketCapTrillionIdr: s.marketCapTrillionIdr,
-          insiderPct: s.insiderPct,
-          roePct: s.roePct,
-          revenueGrowthPct: s.revenueGrowthPct,
-          earningsGrowthPct: s.earningsGrowthPct,
-          trailingStopWeeklyEma20: s.trailingStopWeeklyEma20,
-          cutLossBase: s.cutLossBase,
-          stage2Reason: s.stage2Reason,
-          stealthPatternType: s.stealthPatternType,
-          probeCount60d: s.probeCount60d,
-          probeMaxVolRatio: s.probeMaxVolRatio,
-          boxLow60d: s.boxLow60d,
-          boxHigh60d: s.boxHigh60d,
-          boxRangePct60d: s.boxRangePct60d,
-          awakeningDayValIdr: s.awakeningDayValIdr,
-        }))
+      ? (() => {
+          const probeAndAwakening = stealthDiscovery.candidates.filter(
+            (s) =>
+              s.stealthPatternType === 'AWAKENING_BREAKOUT' ||
+              s.stealthPatternType === 'STEALTH_PROBE'
+          );
+          const weeklyBases = stealthDiscovery.candidates.filter(
+            (s) => s.stealthPatternType === 'WEEKLY_BASE'
+          );
+          const merged = [
+            ...probeAndAwakening.slice(0, 12),
+            ...weeklyBases.slice(0, 12),
+          ];
+          const seenSym = new Set<string>();
+          return merged
+            .filter((s) => {
+              if (seenSym.has(s.symbol)) return false;
+              seenSym.add(s.symbol);
+              return true;
+            })
+            .map((s) => ({
+              symbol: s.symbol,
+              name: s.name,
+              lastPrice: s.lastPrice,
+              changePct: s.changePct,
+              status: s.status,
+              convictionStage: s.convictionStage,
+              convictionLabel: s.convictionLabel,
+              weeksInZone: s.weeksInZone,
+              firstTriggerDate: s.firstTriggerDate,
+              firstTriggerPrice: s.firstTriggerPrice,
+              gainSinceFirstTriggerPct: s.gainSinceFirstTriggerPct,
+              discoverySource: s.discoverySource,
+              bucket: s.bucket,
+              bucketLabel: s.bucketLabel,
+              volSurge4wVs20w: s.volSurge4wVs20w,
+              upDownVolRatio8w: s.upDownVolRatio8w,
+              gainFrom52wLowPct: s.gainFrom52wLowPct,
+              marketCapTrillionIdr: s.marketCapTrillionIdr,
+              insiderPct: s.insiderPct,
+              roePct: s.roePct,
+              revenueGrowthPct: s.revenueGrowthPct,
+              earningsGrowthPct: s.earningsGrowthPct,
+              trailingStopWeeklyEma20: s.trailingStopWeeklyEma20,
+              cutLossBase: s.cutLossBase,
+              stage2Reason: s.stage2Reason,
+              stealthPatternType: s.stealthPatternType,
+              probeCount60d: s.probeCount60d,
+              probeMaxVolRatio: s.probeMaxVolRatio,
+              boxLow60d: s.boxLow60d,
+              boxHigh60d: s.boxHigh60d,
+              boxRangePct60d: s.boxRangePct60d,
+              awakeningDayValIdr: s.awakeningDayValIdr,
+            }));
+        })()
       : undefined,
     preSurgeRadar: preSurgeDiscovery
       ? preSurgeDiscovery.candidates.slice(0, 24).map((p) => ({
