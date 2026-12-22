@@ -1047,6 +1047,15 @@ function evaluateStage1Weekly(
   };
 }
 
+const KNOWN_LARGE_CAP_EXCLUSIONS = new Set([
+  'BBCA', 'BBRI', 'BMRI', 'BBNI', 'BRIS', 'BBTN', 'BNGA', 'BDMN', 'NISP', 'MEGA', 'ARTO',
+  'TLKM', 'ISAT', 'EXCL', 'MTEL', 'TOWR', 'TBIG', 'ASII', 'UNTR', 'AUTO',
+  'ICBP', 'INDF', 'UNVR', 'MYOR', 'KLBF', 'MIKA', 'HEAL', 'SILO', 'SIDO', 'AMRT', 'MAPI', 'ACES', 'CPIN', 'JPFA', 'GGRM', 'HMSP',
+  'ADRO', 'ADMR', 'AADI', 'ITMG', 'PTBA', 'BYAN', 'BUMI', 'INDY', 'HRUM', 'MEDC', 'PGAS', 'AKRA', 'PGEO',
+  'AMMN', 'ANTM', 'INCO', 'MDKA', 'MBMA', 'NCKL', 'TINS', 'TPIA', 'BRPT', 'BREN', 'CUAN', 'PTRO', 'CDIA',
+  'SMGR', 'INTP', 'INKP', 'TKIM', 'PANI', 'CBDK', 'BSDE', 'CTRA', 'PWON', 'SMRA', 'JSMR', 'GOTO', 'BUKA', 'EMTK', 'SCMA', 'SRTG',
+]);
+
 function classifyStage2Fuel(
   s1: Stage1Metrics,
   meta: Stage2CompanyMeta,
@@ -1058,7 +1067,9 @@ function classifyStage2Fuel(
     meta.marketCapIdr !== null ? Number((meta.marketCapIdr / 1e12).toFixed(2)) : null;
 
   // --- STAGE 2 FUEL SEPARATOR (Prevents normal swing/dividend stocks from mixing with multi-baggers!) ---
-  const isLargeCapOver5T = marketCapTrillionIdr !== null && marketCapTrillionIdr > 5.0;
+  const isLargeCapOver5T =
+    KNOWN_LARGE_CAP_EXCLUSIONS.has(s1.symbol) ||
+    (marketCapTrillionIdr !== null && marketCapTrillionIdr > 5.0);
   const effectivePatternType: StealthBasePatternType = isLargeCapOver5T
     ? 'WEEKLY_BASE'
     : s1.stealthPatternType;
@@ -1279,8 +1290,9 @@ export async function scanStealthBaseRadar(
 
     // Stage 1: Fast parallel scan (2Y Weekly + Daily 6M Stealth Probe for auto-shells, corporate news & small-caps)
     const probeScanSet = new Set<string>([...autoShellSet, ...corpSet]);
-    // Also include non-bluechip tickers from IDX_UNIVERSE so small/mid-cap Stealth Probes in core universe are caught
+    // Also include non-bluechip small/mid-cap tickers from IDX_UNIVERSE so Stealth Probes in core universe are caught
     for (const u of IDX_UNIVERSE) {
+      if (KNOWN_LARGE_CAP_EXCLUSIONS.has(u.symbol)) continue;
       if (probeScanSet.size >= 115) break;
       probeScanSet.add(u.symbol);
     }
