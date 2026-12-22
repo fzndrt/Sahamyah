@@ -1509,12 +1509,56 @@ export function buildIntraday5mAlertMessage(
     );
   }
 
+  const stealthProbeLiveCandidates = (report.stealthBaseRadar ?? [])
+    .filter((s) => {
+      if (s.stealthPatternType === 'AWAKENING_BREAKOUT') return true;
+      if (s.stealthPatternType === 'STEALTH_PROBE') {
+        return s.changePct >= 1.5 || ((s.probeCount60d ?? 0) >= 3 && s.changePct >= 0.5);
+      }
+      return false;
+    })
+    .sort((a, b) => {
+      const aRank = a.stealthPatternType === 'AWAKENING_BREAKOUT' ? 2 : 1;
+      const bRank = b.stealthPatternType === 'AWAKENING_BREAKOUT' ? 2 : 1;
+      if (bRank !== aRank) return bRank - aRank;
+      if ((b.probeCount60d ?? 0) !== (a.probeCount60d ?? 0)) {
+        return (b.probeCount60d ?? 0) - (a.probeCount60d ?? 0);
+      }
+      return b.changePct - a.changePct;
+    });
+
+  const stealthProbeLiveLines: string[] = [];
+  const seenStealth = new Set<string>();
+  for (const s of stealthProbeLiveCandidates) {
+    if (seenStealth.has(s.symbol)) continue;
+    seenStealth.add(s.symbol);
+    const phaseTag =
+      s.stealthPatternType === 'AWAKENING_BREAKOUT'
+        ? 'FASE B: CANGKANG BANGUN'
+        : 'FASE A: STEALTH PROBE';
+    const boxPart =
+      s.boxLow60d && s.boxHigh60d
+        ? `Kotak ${formatRupiah(s.boxLow60d)}–${formatRupiah(s.boxHigh60d)} (${s.boxRangePct60d ?? 0}%)`
+        : 'Kotak Dasar';
+    const probePart =
+      s.probeCount60d != null
+        ? ` · Probe ${s.probeCount60d}× (maks ${s.probeMaxVolRatio ?? 0}x Vol)`
+        : '';
+    const mcapPart =
+      s.marketCapTrillionIdr != null ? ` · MCap Rp ${s.marketCapTrillionIdr}T` : '';
+    const clFloor = s.cutLossBase ?? s.trailingStopWeeklyEma20;
+    stealthProbeLiveLines.push(
+      `- ${s.symbol} (${formatRupiah(s.lastPrice)}, ${s.changePct >= 0 ? '+' : ''}${s.changePct.toFixed(1)}%) [${phaseTag}] · ${boxPart}${probePart}${mcapPart} | CL Lantai ${formatRupiah(clFloor)}`
+    );
+  }
+
   if (
     sellAlarmLines.length === 0 &&
     rocketLines.length === 0 &&
     liveLines.length === 0 &&
     disclosureBreakLines.length === 0 &&
-    hundredXGoldenLines.length === 0
+    hundredXGoldenLines.length === 0 &&
+    stealthProbeLiveLines.length === 0
   ) {
     return null; // Stay completely silent when no genuinely strong signal is firing
   }
@@ -1522,7 +1566,7 @@ export function buildIntraday5mAlertMessage(
   liveLines.sort((a, b) => b.priority - a.priority);
 
   const lines: string[] = [];
-  lines.push(`PILAR IDX — ALERT LIVE HARIAN, KETERBUKAAN PENGGEREK & ALARM JUAL`);
+  lines.push(`PILAR IDX — ALERT LIVE HARIAN, PRA-KATALIS & ALARM JUAL`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
@@ -1550,6 +1594,16 @@ export function buildIntraday5mAlertMessage(
     );
     hundredXGoldenLines.slice(0, 2).forEach((t) => lines.push(t));
     lines.push('  Barbell 100X: Porsi maks 5%/emiten, cicil dekat EMA20 Mingguan, pantau eksekusi korporasi.');
+  }
+  if (stealthProbeLiveLines.length > 0) {
+    lines.push('');
+    lines.push(
+      `[3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (${Math.min(stealthProbeLiveLines.length, 4)}):`
+    );
+    stealthProbeLiveLines.slice(0, 4).forEach((t) => lines.push(t));
+    lines.push(
+      '  Strategi Pra-Katalis: Fase B (Cangkang Bangun) = tambah porsi terukur saat jebol atap kotak; Fase A (Stealth Probe) = pantau/cicil sangat kecil dekat lantai kotak. WAJIB CL jika jebol lantai.'
+    );
   }
   if (rocketLines.length > 0) {
     lines.push('');
@@ -1761,15 +1815,23 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  const [scan, ipoDiscovery, dayTradeScan, acqDiscovery, preSurgeDiscovery, disclosureDiscovery] =
-    await Promise.all([
-      scanIdxMarket({ forceRefresh: forceDaily }),
-      mode === 'full' ? discoverAndAnalyzeIpos(forceDaily).catch(() => null) : Promise.resolve(null),
-      scanIntradayDayTrade(true).catch(() => null),
-      mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
-      scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
-      scanDisclosureImpactRadar(mode === 'full' && forceDaily).catch(() => null),
-    ]);
+  const [
+    scan,
+    ipoDiscovery,
+    dayTradeScan,
+    acqDiscovery,
+    preSurgeDiscovery,
+    disclosureDiscovery,
+    intradayStealthDiscovery,
+  ] = await Promise.all([
+    scanIdxMarket({ forceRefresh: forceDaily }),
+    mode === 'full' ? discoverAndAnalyzeIpos(forceDaily).catch(() => null) : Promise.resolve(null),
+    scanIntradayDayTrade(true).catch(() => null),
+    mode === 'full' ? discoverAcquisitionCandidates(forceDaily).catch(() => null) : Promise.resolve(null),
+    scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
+    scanDisclosureImpactRadar(mode === 'full' && forceDaily).catch(() => null),
+    mode === 'intraday' ? scanStealthBaseRadar(false).catch(() => null) : Promise.resolve(null),
+  ]);
 
   const stealthDiscovery =
     mode === 'full'
@@ -1777,7 +1839,7 @@ export async function executeCronScan(
           forceDaily,
           (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
         ).catch(() => null)
-      : null;
+      : intradayStealthDiscovery;
 
   const hundredXDiscovery = await scanHundredXRadar({
     forceRefresh: mode === 'full' && forceDaily,

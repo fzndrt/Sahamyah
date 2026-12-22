@@ -316,8 +316,8 @@ export function DeployCronView() {
                   04. Aktivasi Ping Per 5 Menit (cron-job.org):
                 </span>{' '}
                 Set 2 jadwal di <code className="font-mono">cron-job.org</code>: (a) tiap 5 menit jam 09:05–15:50 WIB ke{' '}
-                <code className="font-mono">/api/cron/scan?mode=intraday</code> (otomatis sunyi bila tidak ada sinyal Peluang Naik 1–2 Hari berprobabilitas tinggi, jadi tidak spam), dan (b) pagi 09:15 + sore 15:40 WIB ke{' '}
-                <code className="font-mono">/api/cron/scan</code> untuk ringkasan 4 blok (Peluang 1–2 Hari, Jangka Panjang Fundamental &amp; Backdoor terpadu, Radar IPO, dan Bahaya Kritis).
+                <code className="font-mono">/api/cron/scan?mode=intraday</code> (otomatis sunyi bila tidak ada sinyal live Peluang 1–2 Hari, Keterbukaan Penggerek, Roket Bangun, atau [3D] Stealth Probe &amp; Cangkang Bangun yang aktif), dan (b) pagi 09:15 + sore 15:40 WIB ke{' '}
+                <code className="font-mono">/api/cron/scan</code> untuk Laporan Lengkap seluruh blok radar.
               </li>
             </ol>
 
@@ -325,7 +325,7 @@ export function DeployCronView() {
               <div>
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Ping Per 5 Menit — Alert Live Peluang Naik 1–2 Hari (?mode=intraday)
+                    Ping Per 5 Menit — Alert Live 1–2 Hari &amp; [3D] Pra-Katalis (?mode=intraday)
                   </span>
                   <button
                     type="button"
