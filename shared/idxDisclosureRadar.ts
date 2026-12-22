@@ -47,14 +47,15 @@ const TICKER_STOPWORDS = new Set([
 
 // Administrative / routine noise that almost never drives stock prices up
 const ROUTINE_NOISE_REGEX =
-  /laporan\s+bulanan\s+registrasi|jadwal\s+rups|hasil\s+rups|pengunduran\s+diri\s+(?:direksi|komisaris)|perubahan\s+susunan\s+(?:direksi|komisaris|pengurus)|paparan\s+publik\s+rutin|public\s+expose\s+rutin|kepatuhan\s+regulasi|keamanan\s+siber|dugaan\s+konflik|suspensi|bursa\s+langsung\s+stop|delisting\s+vs\s+ipo|tanggapan\s+bei|perjalanan\s+krl|tarif\s+tol|bi\s+rate|kartu\s+kredit|tukar\s+uang/i;
+  /laporan\s+bulanan\s+registrasi|jadwal\s+rups|hasil\s+rups|pengunduran\s+diri\s+(?:direksi|komisaris)|perubahan\s+susunan\s+(?:direksi|komisaris|pengurus)|paparan\s+publik\s+rutin|public\s+expose\s+rutin|kepatuhan\s+regulasi|keamanan\s+siber|dugaan\s+konflik|delisting\s+vs\s+ipo|tanggapan\s+bei|perjalanan\s+krl|tarif\s+tol|bi\s+rate|kartu\s+kredit|tukar\s+uang/i;
 
 const DISCLOSURE_GOOGLE_QUERIES = [
   '("keterbukaan informasi" OR "transaksi material") ("kontrak baru" OR "akuisisi" OR "triliun" OR "miliar" OR "injeksi") saham BEI when:10d',
   '("kontrak baru" OR "menang tender" OR "proyek baru") ("miliar" OR "triliun" OR "juta dolar" OR "US$") saham Tbk BEI when:14d',
-  '("rights issue" OR "HMETD" OR "PMTHMETD" OR "private placement") ("ekspansi" OR "akuisisi" OR "harga pelaksanaan" OR "pembeli siaga" OR "triliun" OR "miliar") saham BEI when:14d',
+  '("rights issue" OR "PMHMETD" OR "HMETD" OR "prospektus") ("harga pelaksanaan" OR "dilusi" OR "rasio" OR "cum date" OR "pembeli siaga") saham BEI when:10d',
+  '("reverse stock" OR "delisting" OR "PKPU" OR "pailit" OR "suspensi" OR "gagal bayar") saham Tbk BEI when:7d',
   '("tender offer" OR "penawaran tender wajib" OR "buyback") ("Rp" OR "per saham" OR "miliar" OR "triliun") saham BEI when:14d',
-  'site:emitennews.com ("kontrak" OR "buyback" OR "tender offer" OR "rights issue" OR "akuisisi" OR "transaksi material" OR "keterbukaan" OR "dividen") when:10d',
+  'site:emitennews.com ("kontrak" OR "buyback" OR "tender offer" OR "rights issue" OR "PMHMETD" OR "akuisisi" OR "transaksi material" OR "suspensi") when:10d',
 ];
 
 const COUNTERPARTY_RULES: Array<{ pattern: RegExp; label: string }> = [
@@ -227,6 +228,29 @@ function classifyDisclosureCategory(text: string): {
   label: string;
   baseWeight: number;
 } | null {
+  const isUnsuspend = /\b(buka(?:\s+kembali)?|cabut|pencabutan|lepas)\s+(?:suspensi|gembok)/i.test(text);
+  if (
+    /reverse\s+stock|penggabungan\s+saham|\bpkpu\b|pailit|gagal\s+bayar|default\s+obligasi|terancam\s+delisting|potensi\s+delisting/i.test(
+      text
+    ) ||
+    (!isUnsuspend && /suspensi\s+saham|digembok\s+bei|lanjutkan\s+suspensi|hentikan\s+sementara/i.test(text))
+  ) {
+    return {
+      category: 'RISIKO_DILUSI_KORPORASI',
+      label: 'Bahaya Korporasi / Suspensi / PKPU / Reverse Split',
+      baseWeight: 48,
+    };
+  }
+  if (/rights\s+issue|pmhmetd|pmthmetd|hmetd|private\s+placement|inbreng|injeksi\s+aset/i.test(text)) {
+    const hasSpecificTerms = /harga\s+(?:pelaksanaan|tebus|ri)|dilusi|rasio|prospektus|cum\s+date|rp\.?\s*\d+/i.test(
+      text
+    );
+    return {
+      category: 'RIGHTS_ISSUE_EKSPANSI',
+      label: 'Rights Issue / PMHMETD',
+      baseWeight: hasSpecificTerms ? 47 : 40,
+    };
+  }
   if (/tender\s+offer|penawaran\s+tender\s+wajib|\bmto\b/i.test(text)) {
     return { category: 'MTO_TENDER_OFFER', label: 'MTO / Tender Offer', baseWeight: 42 };
   }
@@ -238,13 +262,6 @@ function classifyDisclosureCategory(text: string): {
       category: 'KONTRAK_TRANSAKSI_MATERIAL',
       label: 'Kontrak Baru / Transaksi Material',
       baseWeight: 44,
-    };
-  }
-  if (/rights\s+issue|pmhmetd|pmthmetd|hmetd|private\s+placement|inbreng|injeksi\s+aset/i.test(text)) {
-    return {
-      category: 'RIGHTS_ISSUE_EKSPANSI',
-      label: 'Rights Issue / PMTHMETD',
-      baseWeight: 36,
     };
   }
   if (/akuisisi|pengendali\s+baru|caplok|investor\s+baru\s+serok|borong\s+saham|ambil\s+alih|cspa/i.test(text)) {
@@ -350,7 +367,7 @@ function classifyUseOfProceeds(
       text
     );
   const hasDebtWorkingCap =
-    /bayar\s+utang|pembayaran\s+utang|pelunasan\s+utang|refinancing|modal\s+kerja\s+rutin|kebutuhan\s+operasional|kejar\s+free\s+float/i.test(
+    /bayar\s+(?:utang|pinjaman)|pembayaran\s+(?:utang|pinjaman)|pelunasan\s+(?:utang|pinjaman)|melunasi\s+(?:utang|pinjaman)|pinjaman\s+perpetual|refinancing|modal\s+kerja\s+rutin|kebutuhan\s+operasional|kejar\s+free\s+float/i.test(
       text
     );
 
@@ -358,18 +375,18 @@ function classifyUseOfProceeds(
     return { code: 'EKSPANSI_PRODUKTIF', label: 'Ekspansi / Akuisisi Aset Produktif (Positif)' };
   }
   if (hasDebtWorkingCap && !hasExpansion) {
-    return { code: 'UTANG_MODAL_KERJA', label: 'Bayar Utang / Modal Kerja Rutin (Negatif)' };
+    return { code: 'UTANG_MODAL_KERJA', label: 'Bayar Utang / Pinjaman / Modal Kerja Rutin (Negatif)' };
   }
   if (hasExpansion && hasDebtWorkingCap) {
-    return { code: 'CAMPURAN', label: 'Campuran (Ekspansi + Modal Kerja/Utang)' };
+    return { code: 'CAMPURAN', label: 'Campuran (Ekspansi + Bayar Pinjaman/Modal Kerja)' };
   }
   return { code: 'CAMPURAN', label: 'Perlu Cek Prospektus Penggunaan Dana' };
 }
 
 function extractExerciseOrTenderPrice(text: string, lastPrice: number): number | null {
   const patterns = [
-    /(?:harga\s+(?:penawaran|tender|pelaksanaan|buyback|eksekusi|tebus|konversi)|tawarkan\s+buyback|tender\s+offer(?:\s+di\s+harga)?|maksimal)\s*(?:sebesar\s*)?(?:di\s*)?Rp\.?\s*([\d.,]+)(?:\s*(?:per\s+saham|\/\s*saham))?/i,
-    /Rp\.?\s*([\d.,]+)\s*(?:per\s+saham|\/\s*saham)/i,
+    /(?:harga\s+(?:penawaran|tender|pelaksanaan|buyback|eksekusi|tebus|konversi|ri)|tawarkan\s+buyback|tender\s+offer(?:\s+di\s+harga)?|maksimal|dipatok(?:\s+di)?|ditetapkan(?:\s+di)?)\s*(?:sebesar\s*)?(?:di\s*)?Rp\.?\s*([\d.,]+)(?:\s*(?:per\s+saham|\/\s*saham|per\s+lembar))?/i,
+    /Rp\.?\s*([\d.,]+)\s*(?:per\s+saham|\/\s*saham|per\s+lembar)/i,
   ];
   for (const re of patterns) {
     const m = text.match(re);
@@ -381,10 +398,41 @@ function extractExerciseOrTenderPrice(text: string, lastPrice: number): number |
       price >= 50 &&
       price <= 200_000 &&
       lastPrice > 0 &&
-      price >= lastPrice * 0.15 &&
+      price >= lastPrice * 0.08 &&
       price <= lastPrice * 4.5
     ) {
       return price;
+    }
+  }
+  return null;
+}
+
+function extractDilutionPct(text: string): number | null {
+  // 1. Explicit percentage near "dilusi" / "terdilusi"
+  const explicitRe =
+    /(?:dilusi|terdilusi)(?:\s+(?:kepemilikan|saham|maksimal|maksimum|hingga|mencapai|sebesar|sekitar)){0,4}\s*([\d.,]+)\s*%/i;
+  const mExplicit = text.match(explicitRe);
+  if (mExplicit) {
+    const pct = parseIndoNumber(mExplicit[1]);
+    if (pct !== null && pct >= 5 && pct <= 99.5) {
+      return Number(pct.toFixed(1));
+    }
+  }
+  // 2. Implied dilution from HMETD ratio, e.g. "rasio 627:1.000" or "setiap 627 saham ... 1.000 HMETD"
+  const ratioPatterns = [
+    /rasio(?:\s+hmetd)?\s*([\d.,]+)\s*:\s*([\d.,]+)/i,
+    /setiap\s+([\d.,]+)\s+saham\s+(?:lama\s+)?(?:berhak|mendapat)[^\d]{0,40}([\d.,]+)\s*(?:hmetd|saham\s+baru)/i,
+  ];
+  for (const re of ratioPatterns) {
+    const m = text.match(re);
+    if (!m) continue;
+    const oldShares = parseIndoNumber(m[1]);
+    const newShares = parseIndoNumber(m[2]);
+    if (oldShares && newShares && oldShares > 0 && newShares > 0) {
+      const implied = (newShares / (oldShares + newShares)) * 100;
+      if (implied >= 5 && implied <= 99.5) {
+        return Number(implied.toFixed(1));
+      }
     }
   }
   return null;
@@ -629,14 +677,24 @@ export async function scanDisclosureImpactRadar(
       }
     }
 
-    const topTargets = Array.from(tickerBestEntry.entries())
-      .sort((a, b) => b[1].baseWeight - a[1].baseWeight)
-      .slice(0, 18);
+    const sortedAll = Array.from(tickerBestEntry.entries()).sort(
+      (a, b) => b[1].baseWeight - a[1].baseWeight
+    );
+    // Reserve dedicated slots for Rights Issue / Corporate Danger so Buyback noise never crowds them out
+    const dangerOrRiTargets = sortedAll
+      .filter(
+        ([, m]) =>
+          m.category === 'RISIKO_DILUSI_KORPORASI' || m.category === 'RIGHTS_ISSUE_EKSPANSI'
+      )
+      .slice(0, 10);
+    const dangerSet = new Set(dangerOrRiTargets.map(([sym]) => sym));
+    const otherTargets = sortedAll.filter(([sym]) => !dangerSet.has(sym)).slice(0, 14);
+    const topTargets = [...dangerOrRiTargets, ...otherTargets];
 
     // Module 2b + 3: Parallel full-body fetch + live Yahoo Finance Market Cap & Price enrichment
     const evaluated: DisclosureCatalystItem[] = [];
-    for (let i = 0; i < topTargets.length; i += 9) {
-      const batch = topTargets.slice(i, i + 9);
+    for (let i = 0; i < topTargets.length; i += 8) {
+      const batch = topTargets.slice(i, i + 8);
       const settled = await Promise.all(
         batch.map(async ([symbol, meta]) => {
           const [market, bodyText] = await Promise.all([
@@ -649,10 +707,22 @@ export async function scanDisclosureImpactRadar(
           const isGoPrivateOrDelisting = /\b(delisting|go\s+private|perusahaan\s+tertutup)\b/i.test(
             fullText
           );
+          const isUnsuspendTitle =
+            /\b(buka(?:\s+kembali)?|cabut|pencabutan|lepas)\s+(?:suspensi|gembok)/i.test(
+              meta.entry.title
+            );
+          const isSevereDistress =
+            /reverse\s+stock|penggabungan\s+saham|\bpkpu\b|pailit|gagal\s+bayar|default\s+obligasi|terancam\s+delisting|potensi\s+delisting/i.test(
+              fullText
+            ) ||
+            (!isUnsuspendTitle &&
+              /suspensi\s+saham|digembok\s+bei|lanjutkan\s+suspensi|hentikan\s+sementara/i.test(
+                fullText
+              ));
           const isCancelled = /\b(batal|dibatalkan|batalkan|tunda|ditunda|gagal)\b/i.test(
             meta.entry.title
           );
-          if (isCancelled) return null;
+          if (isCancelled && !isSevereDistress) return null;
 
           const isSub50Fca = market.lastPrice < 50;
           const isNonBindingProjection =
@@ -683,7 +753,81 @@ export async function scanDisclosureImpactRadar(
               ? Number((((exercisePrice - market.lastPrice) / market.lastPrice) * 100).toFixed(1))
               : null;
 
+          // Metric 4: Dilution % (explicit or implied from HMETD ratio)
+          const dilutionPct = extractDilutionPct(fullText);
+
           const counterparty = detectCounterparty(fullText);
+
+          // Corporate Action Danger Assessment (Rights Issue Deep Discount / Mega Dilution / Debt / Reverse Split / PKPU / Suspension)
+          const dangerReasons: string[] = [];
+          const isRightsIssue =
+            meta.category === 'RIGHTS_ISSUE_EKSPANSI' ||
+            /rights\s+issue|pmhmetd|pmthmetd|hmetd/i.test(fullText);
+
+          if (isRightsIssue && exercisePrice !== null && priceGapVsMarketPct !== null && priceGapVsMarketPct <= -15) {
+            dangerReasons.push(
+              `Harga tebus RI Rp ${exercisePrice.toLocaleString('id-ID')} diskon ${priceGapVsMarketPct}% di bawah pasar (rawan re-pricing turun)`
+            );
+          }
+          const isPremiumRi = priceGapVsMarketPct !== null && priceGapVsMarketPct >= 10;
+          if (isRightsIssue && dilutionPct !== null && dilutionPct >= 25 && !isPremiumRi) {
+            dangerReasons.push(
+              `Dilusi kepemilikan jumbo ${dilutionPct}% bagi pemegang saham yang tidak menebus`
+            );
+          } else if (
+            isRightsIssue &&
+            txToMarketCapPct !== null &&
+            txToMarketCapPct >= 40 &&
+            !isPremiumRi &&
+            uop.code !== 'EKSPANSI_PRODUKTIF'
+          ) {
+            dangerReasons.push(
+              `Nilai RI jumbo ${txToMarketCapPct}% dari Market Cap — potensi dilusi sangat besar`
+            );
+          }
+          if (isRightsIssue && uop.code === 'UTANG_MODAL_KERJA') {
+            dangerReasons.push('Dana Rights Issue untuk bayar utang / modal kerja rutin (bukan ekspansi)');
+          } else if (isRightsIssue && uop.code === 'CAMPURAN' && uop.label.includes('Bayar')) {
+            dangerReasons.push('Sebagian dana RI untuk pelunasan pinjaman/modal kerja');
+          }
+          if (isRightsIssue && (market.changePct <= -5 || market.ret5dPct <= -8)) {
+            dangerReasons.push(
+              `Pasar merespons negatif prospektus RI (${market.changePct.toFixed(1)}% hari ini, 5H ${market.ret5dPct.toFixed(1)}%)`
+            );
+          }
+          if (isSevereDistress) {
+            if (/reverse\s+stock|penggabungan\s+saham/i.test(fullText)) {
+              dangerReasons.push('Aksi Reverse Stock Split — secara historis rawan tekanan jual lanjutan');
+            } else if (/\bpkpu\b|pailit|gagal\s+bayar|default/i.test(fullText)) {
+              dangerReasons.push('Risiko PKPU / Pailit / Gagal Bayar — bahaya fundamental ekstrem');
+            } else if (/suspensi|digembok/i.test(fullText)) {
+              dangerReasons.push('Suspensi perdagangan BEI — risiko likuiditas terkunci');
+            } else {
+              dangerReasons.push('Peringatan Delisting / Risiko Korporasi Kritis');
+            }
+          }
+          if (isGoPrivateOrDelisting && (priceGapVsMarketPct === null || priceGapVsMarketPct < 5)) {
+            dangerReasons.push('Rencana Go Private / Delisting tanpa premi harga jelas di atas pasar');
+          }
+
+          const isCriticalCorporateDanger =
+            isSevereDistress ||
+            (isGoPrivateOrDelisting && (priceGapVsMarketPct === null || priceGapVsMarketPct < 5)) ||
+            (isRightsIssue &&
+              ((priceGapVsMarketPct !== null && priceGapVsMarketPct <= -18) ||
+                (dilutionPct !== null && dilutionPct >= 30) ||
+                uop.code === 'UTANG_MODAL_KERJA' ||
+                (market.changePct <= -5 &&
+                  ((priceGapVsMarketPct !== null && priceGapVsMarketPct <= -10) ||
+                    (dilutionPct !== null && dilutionPct >= 20) ||
+                    (txToMarketCapPct !== null && txToMarketCapPct >= 40)))));
+
+          const isModerateCorporateDanger = !isCriticalCorporateDanger && dangerReasons.length > 0;
+          const corporateDangerLevel: 'KRITIS' | 'WASPADA' | null = isCriticalCorporateDanger
+            ? 'KRITIS'
+            : isModerateCorporateDanger
+              ? 'WASPADA'
+              : null;
 
           // Anti-Sell-on-News check
           const pricedInStatus: DisclosureCatalystItem['pricedInStatus'] =
@@ -732,7 +876,7 @@ export async function scanDisclosureImpactRadar(
 
           score = Math.max(5, Math.min(98, Math.round(score)));
 
-          // Strict Filtering: only genuinely price-driving disclosures earn KATALIS_PENGGEREK
+          // Strict Filtering: separate Corporate Danger Alarms from Positive Price Drivers
           const hasHardQuantDriver =
             (txToMarketCapPct !== null && txToMarketCapPct >= 15) ||
             (priceGapVsMarketPct !== null &&
@@ -747,7 +891,14 @@ export async function scanDisclosureImpactRadar(
 
           let verdict: DisclosureVerdict = 'DISARING_RENDAH';
           let verdictLabel = 'Dampak Rendah / Disaring';
-          if (
+          if (isCriticalCorporateDanger || isModerateCorporateDanger) {
+            verdict = 'BAHAYA_KORPORASI';
+            verdictLabel = isCriticalCorporateDanger
+              ? 'ALARM BAHAYA KORPORASI (Kritis)'
+              : 'Waspada Dilusi / Risiko Korporasi';
+            // Reflect danger severity in score so critical alarms surface first
+            score = isCriticalCorporateDanger ? Math.max(score, 85) : Math.max(score, 68);
+          } else if (
             score >= 62 &&
             hasHardQuantDriver &&
             !isSub50Fca &&
@@ -763,6 +914,9 @@ export async function scanDisclosureImpactRadar(
           }
 
           const parts: string[] = [];
+          if (dangerReasons.length > 0) {
+            parts.push(...dangerReasons);
+          }
           if (txText) {
             parts.push(
               txToMarketCapPct !== null
@@ -778,13 +932,16 @@ export async function scanDisclosureImpactRadar(
               `Harga Patokan Rp ${exercisePrice.toLocaleString('id-ID')} (${priceGapVsMarketPct >= 0 ? '+' : ''}${priceGapVsMarketPct}% vs pasar)`
             );
           }
+          if (dilutionPct !== null) {
+            parts.push(`Dilusi ${dilutionPct}%`);
+          }
           if (counterparty) parts.push(`Pihak: ${counterparty}`);
           if (isSub50Fca) parts.push('Disaring: Harga < Rp 50 (FCA/Pemantauan Khusus)');
           if (isNonBindingProjection) parts.push('Disaring: Masih Target/Proyeksi (Belum Kontrak Resmi)');
           if (isGoPrivateOrDelisting) parts.push('Catatan: Rencana Go Private/Delisting');
           if (pricedInStatus === 'RAWAN_SELL_ON_NEWS') {
             parts.push(`Rawan Sell on News (5H sudah +${market.ret5dPct}%)`);
-          } else if (pricedInStatus === 'BELUM_PRICED_IN') {
+          } else if (pricedInStatus === 'BELUM_PRICED_IN' && verdict !== 'BAHAYA_KORPORASI') {
             parts.push(`Belum Priced-In (5H ${market.ret5dPct >= 0 ? '+' : ''}${market.ret5dPct}%)`);
           }
 
@@ -818,6 +975,9 @@ export async function scanDisclosureImpactRadar(
             pricedInStatus,
             isGoPrivateOrDelisting,
             counterparty,
+            dilutionPct,
+            corporateDangerLevel,
+            dangerReasons,
             reasonSummary: parts.join(' · ') || meta.entry.title,
             sourceTitle: meta.entry.title,
             sourceName: meta.entry.source,
@@ -833,6 +993,7 @@ export async function scanDisclosureImpactRadar(
     }
 
     const verdictRank: Record<DisclosureVerdict, number> = {
+      BAHAYA_KORPORASI: 4,
       KATALIS_PENGGEREK: 3,
       PANTAU_MODERAT: 2,
       DISARING_RENDAH: 1,
@@ -847,12 +1008,14 @@ export async function scanDisclosureImpactRadar(
       scannedAt: new Date().toISOString(),
       cached: false,
       stale: false,
-      provider: 'Auto Keterbukaan BEI (EmitenNews, IDXChannel, CNBC, Google News) + Yahoo Finance MCap',
+      provider:
+        'Auto Keterbukaan BEI (Penggerek Harga + Alarm Bahaya RI Diskon/Dilusi/Suspensi) + Yahoo Finance MCap',
       usdIdrRate: Math.round(usdIdrRate),
       summary: {
         totalRawScanned,
         totalFilteredCatalysts: evaluated.length,
         highImpactDriversCount: evaluated.filter((x) => x.verdict === 'KATALIS_PENGGEREK').length,
+        corporateDangerCount: evaluated.filter((x) => x.verdict === 'BAHAYA_KORPORASI').length,
         highTxRatioCount: evaluated.filter((x) => (x.txToMarketCapPct ?? 0) >= 20).length,
         mtoOrBuybackUpsideCount: evaluated.filter(
           (x) =>
@@ -883,6 +1046,7 @@ export async function scanDisclosureImpactRadar(
         totalRawScanned: 0,
         totalFilteredCatalysts: 0,
         highImpactDriversCount: 0,
+        corporateDangerCount: 0,
         highTxRatioCount: 0,
         mtoOrBuybackUpsideCount: 0,
       },

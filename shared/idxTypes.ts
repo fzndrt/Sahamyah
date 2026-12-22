@@ -629,6 +629,9 @@ export interface CronScanReport {
     pricedInStatus: 'BELUM_PRICED_IN' | 'MULAI_GERAK' | 'RAWAN_SELL_ON_NEWS';
     isGoPrivateOrDelisting: boolean;
     counterparty: string | null;
+    dilutionPct?: number | null;
+    corporateDangerLevel?: 'KRITIS' | 'WASPADA' | null;
+    dangerReasons?: string[];
     reasonSummary: string;
     sourceTitle: string;
     sourceName: string;
@@ -1015,7 +1018,8 @@ export type DisclosureCategory =
   | 'MTO_TENDER_OFFER'
   | 'BUYBACK_SAHAM'
   | 'AKUISISI_INVESTOR_STRATEGIS'
-  | 'DIVIDEN_LABA_LONJAK';
+  | 'DIVIDEN_LABA_LONJAK'
+  | 'RISIKO_DILUSI_KORPORASI';
 
 export type UseOfProceedsClass =
   | 'EKSPANSI_PRODUKTIF'
@@ -1025,6 +1029,7 @@ export type UseOfProceedsClass =
 
 export type DisclosureVerdict =
   | 'KATALIS_PENGGEREK'
+  | 'BAHAYA_KORPORASI'
   | 'PANTAU_MODERAT'
   | 'DISARING_RENDAH';
 
@@ -1054,6 +1059,9 @@ export interface DisclosureCatalystItem {
   pricedInStatus: 'BELUM_PRICED_IN' | 'MULAI_GERAK' | 'RAWAN_SELL_ON_NEWS';
   isGoPrivateOrDelisting: boolean;
   counterparty: string | null;
+  dilutionPct?: number | null;
+  corporateDangerLevel?: 'KRITIS' | 'WASPADA' | null;
+  dangerReasons?: string[];
   reasonSummary: string;
   sourceTitle: string;
   sourceName: string;
@@ -1071,6 +1079,7 @@ export interface DisclosureRadarResponse {
     totalRawScanned: number;
     totalFilteredCatalysts: number;
     highImpactDriversCount: number;
+    corporateDangerCount: number;
     highTxRatioCount: number;
     mtoOrBuybackUpsideCount: number;
   };

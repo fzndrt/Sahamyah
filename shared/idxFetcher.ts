@@ -1276,8 +1276,11 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   }
 
   // =========================================================================
-  // [5] PERINGATAN BAHAYA KRITIS & ALARM JUAL DISTRIBUSI (WAJIB PANTAU)
+  // [5] PERINGATAN BAHAYA KRITIS, DILUSI KORPORASI & ALARM JUAL DISTRIBUSI
   // =========================================================================
+  const corporateDangerDisclosures = (report.disclosureCatalysts ?? [])
+    .filter((d) => d.verdict === 'BAHAYA_KORPORASI')
+    .slice(0, 4);
   const distributionAlarms = (report.preSurgeRadar ?? [])
     .filter(
       (p) =>
@@ -1285,15 +1288,34 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         p.distributionStatus === 'SIAP_JUAL_DISTRIBUSI'
     )
     .slice(0, 3);
-  const distAlarmSymbols = new Set(distributionAlarms.map((d) => d.symbol));
+  const distAlarmSymbols = new Set([
+    ...corporateDangerDisclosures.map((d) => d.symbol),
+    ...distributionAlarms.map((d) => d.symbol),
+  ]);
   const criticalExits = report.exitAlerts
     .filter((e) => e.exitUrgency === 'KRITIS' && !distAlarmSymbols.has(e.symbol))
     .slice(0, 3);
-  const totalDangerAlerts = distributionAlarms.length + criticalExits.length;
+  const totalDangerAlerts =
+    corporateDangerDisclosures.length + distributionAlarms.length + criticalExits.length;
 
   if (totalDangerAlerts > 0) {
     lines.push('');
-    lines.push(`[5] PERINGATAN BAHAYA KRITIS & ALARM JUAL DISTRIBUSI (${totalDangerAlerts}):`);
+    lines.push(
+      `[5] PERINGATAN BAHAYA KRITIS, DILUSI KORPORASI & ALARM JUAL (${totalDangerAlerts}):`
+    );
+    corporateDangerDisclosures.forEach((d) => {
+      const levelTag =
+        d.corporateDangerLevel === 'KRITIS' ? 'BAHAYA KORPORASI KRITIS' : 'WASPADA DILUSI/RI';
+      const priceGapPart =
+        d.exerciseOrTenderPrice !== null && d.priceGapVsMarketPct !== null
+          ? ` · Harga Tebus ${formatRupiah(d.exerciseOrTenderPrice)} (${d.priceGapVsMarketPct >= 0 ? '+' : ''}${d.priceGapVsMarketPct}% dr pasar)`
+          : '';
+      const dilutionPart = d.dilutionPct ? ` · Dilusi ${d.dilutionPct}%` : '';
+      const mainReason = d.dangerReasons?.[0] || d.reasonSummary;
+      lines.push(
+        `- [${levelTag}] ${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%): ${mainReason}${priceGapPart}${dilutionPart}`
+      );
+    });
     distributionAlarms.forEach((item) => {
       const reason =
         item.distributionWarnings?.[0] ||
@@ -1558,7 +1580,33 @@ export function buildIntraday5mAlertMessage(
     );
   }
 
+  const corporateDangerLines: string[] = [];
+  const seenCorpDanger = new Set<string>();
+  const sortedCorpDangers = [...(report.disclosureCatalysts ?? [])]
+    .filter(
+      (d) =>
+        d.verdict === 'BAHAYA_KORPORASI' &&
+        (d.corporateDangerLevel === 'KRITIS' || d.changePct <= -3)
+    )
+    .sort((a, b) => (b.corporateDangerLevel === 'KRITIS' ? 1 : 0) - (a.corporateDangerLevel === 'KRITIS' ? 1 : 0));
+  for (const d of sortedCorpDangers) {
+    if (seenCorpDanger.has(d.symbol)) continue;
+    seenCorpDanger.add(d.symbol);
+    const levelTag =
+      d.corporateDangerLevel === 'KRITIS' ? 'BAHAYA KORPORASI KRITIS' : 'WASPADA DILUSI/RI';
+    const priceGapPart =
+      d.exerciseOrTenderPrice !== null && d.priceGapVsMarketPct !== null
+        ? ` · Tebus ${formatRupiah(d.exerciseOrTenderPrice)} (${d.priceGapVsMarketPct >= 0 ? '+' : ''}${d.priceGapVsMarketPct}%)`
+        : '';
+    const dilutionPart = d.dilutionPct ? ` · Dilusi ${d.dilutionPct}%` : '';
+    const mainReason = d.dangerReasons?.[0] || d.reasonSummary;
+    corporateDangerLines.push(
+      `- ${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${levelTag}] ${mainReason}${priceGapPart}${dilutionPart}`
+    );
+  }
+
   if (
+    corporateDangerLines.length === 0 &&
     sellAlarmLines.length === 0 &&
     rocketLines.length === 0 &&
     liveLines.length === 0 &&
@@ -1572,7 +1620,7 @@ export function buildIntraday5mAlertMessage(
   liveLines.sort((a, b) => b.priority - a.priority);
 
   const lines: string[] = [];
-  lines.push(`PILAR IDX — ALERT LIVE HARIAN, PRA-KATALIS & ALARM JUAL`);
+  lines.push(`PILAR IDX — ALERT LIVE HARIAN, PRA-KATALIS & ALARM BAHAYA`);
   lines.push(
     `Waktu: ${new Date(report.executedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
@@ -1580,6 +1628,16 @@ export function buildIntraday5mAlertMessage(
     const sign = report.ihsg.changePct >= 0 ? '+' : '';
     lines.push(
       `IHSG: ${report.ihsg.lastClose.toLocaleString('id-ID')} (${sign}${report.ihsg.changePct.toFixed(2)}%) · ${regime.label}`
+    );
+  }
+  if (corporateDangerLines.length > 0) {
+    lines.push('');
+    lines.push(
+      `[ALARM BAHAYA KORPORASI — RI DISKON / DILUSI / SUSPENSI (${Math.min(corporateDangerLines.length, 4)})]:`
+    );
+    corporateDangerLines.slice(0, 4).forEach((t) => lines.push(t));
+    lines.push(
+      '  Aksi Wajib: Cek portofolio Anda! Rights Issue diskon dalam / dilusi jumbo / suspensi rawan re-pricing turun ke harga teoritis & ARB.'
     );
   }
   if (sellAlarmLines.length > 0) {
@@ -2225,31 +2283,42 @@ export async function executeCronScan(
         }))
       : undefined,
     disclosureCatalysts: disclosureDiscovery
-      ? disclosureDiscovery.items.slice(0, 12).map((d) => ({
-          symbol: d.symbol,
-          name: d.name,
-          lastPrice: d.lastPrice,
-          changePct: d.changePct,
-          ret5dPct: d.ret5dPct,
-          marketCapTrillionIdr: d.marketCapTrillionIdr,
-          category: d.category,
-          categoryLabel: d.categoryLabel,
-          verdict: d.verdict,
-          impactScore: d.impactScore,
-          transactionValueText: d.transactionValueText,
-          txToMarketCapPct: d.txToMarketCapPct,
-          useOfProceeds: d.useOfProceeds,
-          useOfProceedsLabel: d.useOfProceedsLabel,
-          exerciseOrTenderPrice: d.exerciseOrTenderPrice,
-          priceGapVsMarketPct: d.priceGapVsMarketPct,
-          pricedInStatus: d.pricedInStatus,
-          isGoPrivateOrDelisting: d.isGoPrivateOrDelisting,
-          counterparty: d.counterparty,
-          reasonSummary: d.reasonSummary,
-          sourceTitle: d.sourceTitle,
-          sourceName: d.sourceName,
-          sourceUrl: d.sourceUrl,
-        }))
+      ? (() => {
+          const dangerItems = disclosureDiscovery.items
+            .filter((d) => d.verdict === 'BAHAYA_KORPORASI')
+            .slice(0, 6);
+          const otherItems = disclosureDiscovery.items
+            .filter((d) => d.verdict !== 'BAHAYA_KORPORASI')
+            .slice(0, 10);
+          return [...dangerItems, ...otherItems].map((d) => ({
+            symbol: d.symbol,
+            name: d.name,
+            lastPrice: d.lastPrice,
+            changePct: d.changePct,
+            ret5dPct: d.ret5dPct,
+            marketCapTrillionIdr: d.marketCapTrillionIdr,
+            category: d.category,
+            categoryLabel: d.categoryLabel,
+            verdict: d.verdict,
+            impactScore: d.impactScore,
+            transactionValueText: d.transactionValueText,
+            txToMarketCapPct: d.txToMarketCapPct,
+            useOfProceeds: d.useOfProceeds,
+            useOfProceedsLabel: d.useOfProceedsLabel,
+            exerciseOrTenderPrice: d.exerciseOrTenderPrice,
+            priceGapVsMarketPct: d.priceGapVsMarketPct,
+            pricedInStatus: d.pricedInStatus,
+            isGoPrivateOrDelisting: d.isGoPrivateOrDelisting,
+            counterparty: d.counterparty,
+            dilutionPct: d.dilutionPct ?? null,
+            corporateDangerLevel: d.corporateDangerLevel ?? null,
+            dangerReasons: d.dangerReasons ?? [],
+            reasonSummary: d.reasonSummary,
+            sourceTitle: d.sourceTitle,
+            sourceName: d.sourceName,
+            sourceUrl: d.sourceUrl,
+          }));
+        })()
       : undefined,
     hundredXRadar: hundredXDiscovery
       ? hundredXDiscovery.candidates.slice(0, 10).map((h) => ({

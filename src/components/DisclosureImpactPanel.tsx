@@ -12,7 +12,7 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [driversOnly, setDriversOnly] = useState(true);
+  const [filterMode, setFilterMode] = useState<'ALERT_BOTH' | 'DANGER' | 'DRIVERS' | 'ALL'>('ALERT_BOTH');
 
   const fetchRadar = useCallback(async (force = false) => {
     if (force) setRefreshing(true);
@@ -47,11 +47,19 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
 
   const visibleItems = useMemo(() => {
     const list = data?.items ?? [];
-    if (driversOnly) {
+    if (filterMode === 'ALERT_BOTH') {
+      return list.filter(
+        (x) => x.verdict === 'BAHAYA_KORPORASI' || x.verdict === 'KATALIS_PENGGEREK'
+      );
+    }
+    if (filterMode === 'DANGER') {
+      return list.filter((x) => x.verdict === 'BAHAYA_KORPORASI');
+    }
+    if (filterMode === 'DRIVERS') {
       return list.filter((x) => x.verdict === 'KATALIS_PENGGEREK');
     }
     return list;
-  }, [data, driversOnly]);
+  }, [data, filterMode]);
 
   return (
     <section className="border border-emerald-200 bg-white dark:border-emerald-900/60 dark:bg-slate-900">
@@ -59,29 +67,60 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-              Sub-Judul Khusus · Auto Bedah Keterbukaan Informasi BEI (Tanpa Unggah Manual)
+              Sub-Judul Khusus · Auto Bedah Keterbukaan Informasi &amp; Alarm Bahaya Korporasi BEI
             </p>
             <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100">
-              Katalis Keterbukaan Informasi — Penggerek Harga (Masuk Alert [2B])
+              Keterbukaan Penggerek Harga [2B] &amp; Alarm Bahaya RI Diskon / Dilusi [5]
             </h2>
             <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Memindai otomatis transkrip keterbukaan korporasi BEI, membuang pengumuman rutin/administratif &amp; Rights Issue bayar utang, lalu menyaring hanya emiten dengan pendorong harga nyata: <strong className="text-slate-800 dark:text-slate-100">Nilai Transaksi/Kontrak &ge;20% Market Cap</strong>, <strong className="text-slate-800 dark:text-slate-100">Tujuan Dana Ekspansi Produktif</strong>, <strong className="text-slate-800 dark:text-slate-100">Harga MTO/Buyback di atas pasar</strong>, dan <strong className="text-slate-800 dark:text-slate-100">Belum Priced-In</strong>.
+              Memindai otomatis prospektus &amp; keterbukaan BEI untuk dua hal sekaligus: <strong className="text-red-700 dark:text-red-400">Alarm Bahaya Korporasi</strong> (Rights Issue harga tebus diskon dalam &ge;18%, dilusi jumbo &ge;30%, bayar utang, reverse split, PKPU/suspensi — langsung bunyi di Telegram) dan <strong className="text-emerald-800 dark:text-emerald-300">Katalis Penggerek Harga</strong> (transaksi &ge;20% MCap, ekspansi produktif, MTO/buyback di atas pasar).
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setDriversOnly((v) => !v)}
+              onClick={() => setFilterMode('ALERT_BOTH')}
               className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                driversOnly
+                filterMode === 'ALERT_BOTH'
+                  ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+              }`}
+            >
+              Masuk Alert ({(data?.summary.corporateDangerCount ?? 0) + (data?.summary.highImpactDriversCount ?? 0)})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('DANGER')}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                filterMode === 'DANGER'
+                  ? 'border-red-600 bg-red-600 text-white'
+                  : 'border-red-300 bg-white text-red-700 hover:bg-red-50 dark:border-red-900 dark:bg-slate-950 dark:text-red-400'
+              }`}
+            >
+              Alarm Bahaya ({data?.summary.corporateDangerCount ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('DRIVERS')}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                filterMode === 'DRIVERS'
                   ? 'border-emerald-600 bg-emerald-600 text-white'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
               }`}
             >
-              {driversOnly
-                ? `✓ Penggerek Harga Saja (${data?.summary.highImpactDriversCount ?? 0})`
-                : `Semua Tersaring (${data?.summary.totalFilteredCatalysts ?? 0})`}
+              Penggerek ({data?.summary.highImpactDriversCount ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('ALL')}
+              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                filterMode === 'ALL'
+                  ? 'border-slate-700 bg-slate-700 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+              }`}
+            >
+              Semua ({data?.summary.totalFilteredCatalysts ?? 0})
             </button>
             <button
               type="button"
@@ -100,13 +139,13 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
       <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
         <div className="p-4">
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Dokumen / Berita Dipindai
+            Alarm Bahaya RI / Dilusi
           </p>
-          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-            {loading ? '—' : data?.summary.totalRawScanned ?? 0}
+          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-red-600 dark:text-red-400">
+            {loading ? '—' : data?.summary.corporateDangerCount ?? 0}
           </p>
           <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-            Kurs USD/IDR Rp {(data?.usdIdrRate ?? 16300).toLocaleString('id-ID')}
+            Langsung bunyi di Ping 5m &amp; Blok [5]
           </p>
         </div>
         <div className="p-4">
@@ -133,10 +172,10 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
         </div>
         <div className="p-4">
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            MTO / Buyback Di Atas Pasar
+            Dokumen / Berita Dipindai
           </p>
-          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
-            {loading ? '—' : data?.summary.mtoOrBuybackUpsideCount ?? 0}
+          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+            {loading ? '—' : data?.summary.totalRawScanned ?? 0}
           </p>
           <p className="mt-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
             {data?.scannedAt ? `Update ${formatWibTime(data.scannedAt)}` : 'Memuat...'}
@@ -175,7 +214,11 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
               {visibleItems.map((item) => (
                 <tr
                   key={`${item.symbol}-${item.sourceTitle.slice(0, 20)}`}
-                  className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                  className={
+                    item.verdict === 'BAHAYA_KORPORASI'
+                      ? 'bg-red-50/60 hover:bg-red-50 dark:bg-red-950/20 dark:hover:bg-red-950/30'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  }
                 >
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1.5">
@@ -199,7 +242,7 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
                     </div>
                     <div
                       className={`text-[11px] ${
-                        item.pricedInStatus === 'RAWAN_SELL_ON_NEWS'
+                        item.verdict === 'BAHAYA_KORPORASI' || item.pricedInStatus === 'RAWAN_SELL_ON_NEWS'
                           ? 'font-semibold text-red-600 dark:text-red-400'
                           : item.ret5dPct >= 0
                             ? 'text-emerald-700 dark:text-emerald-400'
@@ -214,27 +257,41 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span
                         className={`font-semibold ${
-                          item.verdict === 'KATALIS_PENGGEREK'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : item.verdict === 'PANTAU_MODERAT'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-slate-500 dark:text-slate-400'
+                          item.verdict === 'BAHAYA_KORPORASI'
+                            ? 'text-red-700 dark:text-red-400'
+                            : item.verdict === 'KATALIS_PENGGEREK'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : item.verdict === 'PANTAU_MODERAT'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        {item.categoryLabel}
+                        {item.verdict === 'BAHAYA_KORPORASI' ? `⚠ ${item.categoryLabel}` : item.categoryLabel}
                       </span>
                       <span className="font-mono text-[11px] font-bold tabular-nums text-slate-800 dark:text-slate-200">
                         · {item.impactScore}/100
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    <div
+                      className={`mt-0.5 text-[11px] ${
+                        item.verdict === 'BAHAYA_KORPORASI'
+                          ? 'font-medium text-red-700 dark:text-red-300'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
                       {item.verdictLabel}
-                      {item.pricedInStatus === 'BELUM_PRICED_IN'
+                      {item.dilutionPct ? ` · Dilusi ${item.dilutionPct}%` : ''}
+                      {item.verdict !== 'BAHAYA_KORPORASI' && item.pricedInStatus === 'BELUM_PRICED_IN'
                         ? ' · Belum Priced-In'
                         : item.pricedInStatus === 'RAWAN_SELL_ON_NEWS'
                           ? ' · Rawan Sell on News'
                           : ''}
                     </div>
+                    {item.dangerReasons && item.dangerReasons.length > 0 && (
+                      <div className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                        {item.dangerReasons[0]}
+                      </div>
+                    )}
                   </td>
 
                   <td className="px-4 py-3 text-right font-mono tabular-nums">
