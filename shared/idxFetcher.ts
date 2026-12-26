@@ -1488,10 +1488,12 @@ export function buildIntraday5mAlertMessage(
 
   const disclosureBreakLines: string[] = [];
   for (const d of report.disclosureCatalysts ?? []) {
+    const hasBigPremiumRoom =
+      d.priceGapVsMarketPct !== null && d.priceGapVsMarketPct >= 12 && d.pricedInStatus !== 'RAWAN_SELL_ON_NEWS';
     if (
       d.verdict !== 'KATALIS_PENGGEREK' ||
-      d.impactScore < 72 ||
-      d.pricedInStatus !== 'BELUM_PRICED_IN'
+      d.impactScore < 65 ||
+      (d.pricedInStatus !== 'BELUM_PRICED_IN' && !hasBigPremiumRoom)
     ) {
       continue;
     }
@@ -1506,8 +1508,11 @@ export function buildIntraday5mAlertMessage(
       d.exerciseOrTenderPrice !== null && d.priceGapVsMarketPct !== null
         ? ` · Patokan ${formatRupiah(d.exerciseOrTenderPrice)} (${d.priceGapVsMarketPct >= 0 ? '+' : ''}${d.priceGapVsMarketPct}%)`
         : '';
+    const thinTag = d.reasonSummary.includes('Likuiditas tipis') ? ' · Cek FCA/Tipis' : '';
+    const statusTag =
+      d.pricedInStatus === 'BELUM_PRICED_IN' ? 'Belum Priced-In' : 'Ruang Premi Masih Lebar';
     disclosureBreakLines.push(
-      `- ${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${d.categoryLabel} · Skor ${d.impactScore}]${txInfo}${gapInfo} · Belum Priced-In`
+      `- ${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${d.categoryLabel} · Skor ${d.impactScore}]${txInfo}${gapInfo}${thinTag} · ${statusTag}`
     );
   }
 
@@ -1648,8 +1653,8 @@ export function buildIntraday5mAlertMessage(
   }
   if (disclosureBreakLines.length > 0) {
     lines.push('');
-    lines.push(`[KATALIS KETERBUKAAN PENGGEREK HARGA (${Math.min(disclosureBreakLines.length, 3)})]:`);
-    disclosureBreakLines.slice(0, 3).forEach((t) => lines.push(t));
+    lines.push(`[KATALIS KETERBUKAAN PENGGEREK HARGA — PRA-RESPON (${Math.min(disclosureBreakLines.length, 4)})]:`);
+    disclosureBreakLines.slice(0, 4).forEach((t) => lines.push(t));
   }
   if (hundredXGoldenLines.length > 0) {
     lines.push('');

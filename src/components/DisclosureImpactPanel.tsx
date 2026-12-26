@@ -73,7 +73,7 @@ export function DisclosureImpactPanel({ onInspectSymbol }: DisclosureImpactPanel
               Keterbukaan Penggerek Harga [2B] &amp; Alarm Bahaya RI Diskon / Dilusi [5]
             </h2>
             <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Memindai otomatis prospektus &amp; keterbukaan BEI untuk dua hal sekaligus: <strong className="text-red-700 dark:text-red-400">Alarm Bahaya Korporasi</strong> (Rights Issue harga tebus diskon dalam &ge;18%, dilusi jumbo &ge;30%, bayar utang, reverse split, PKPU/suspensi — langsung bunyi di Telegram) dan <strong className="text-emerald-800 dark:text-emerald-300">Katalis Penggerek Harga</strong> (transaksi &ge;20% MCap, ekspansi produktif, MTO/buyback di atas pasar).
+              Memindai otomatis prospektus &amp; keterbukaan BEI (refresh tiap 4 menit) untuk dua hal sekaligus: <strong className="text-red-700 dark:text-red-400">Alarm Bahaya Korporasi</strong> (Rights Issue diskon &ge;18%, dilusi &ge;30%, bayar utang, reverse split, PKPU/suspensi) dan <strong className="text-emerald-800 dark:text-emerald-300">Katalis Penggerek Harga Pra-Respon</strong> (PMTHMETD/RI harga premium &ge;+10% ala FLMC, ekuitas negatif jadi positif/keluar FCA, kontrak &ge;20% MCap, pengendali borong saham, stock split/bonus, masuk indeks MSCI/FTSE, &amp; MTO/buyback di atas pasar).
             </p>
           </div>
 

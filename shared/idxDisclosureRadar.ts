@@ -29,7 +29,7 @@ interface MarketSnapshot {
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-const DISCLOSURE_CACHE_TTL_MS = 8 * 60 * 1000;
+const DISCLOSURE_CACHE_TTL_MS = 4 * 60 * 1000;
 let disclosureCache: { data: DisclosureRadarResponse; expiresAt: number } | null = null;
 let lkgDisclosureCache: DisclosureRadarResponse | null = null;
 let crumbCache: { cookie: string; crumb: string; expiresAt: number } | null = null;
@@ -51,11 +51,13 @@ const ROUTINE_NOISE_REGEX =
 
 const DISCLOSURE_GOOGLE_QUERIES = [
   '("keterbukaan informasi" OR "transaksi material") ("kontrak baru" OR "akuisisi" OR "triliun" OR "miliar" OR "injeksi") saham BEI when:10d',
-  '("kontrak baru" OR "menang tender" OR "proyek baru") ("miliar" OR "triliun" OR "juta dolar" OR "US$") saham Tbk BEI when:14d',
+  '("kontrak baru" OR "menang tender" OR "proyek baru") ("miliar" OR "triliun" OR "juta dolar" OR "US$") saham Tbk BEI when:10d',
   '("rights issue" OR "PMHMETD" OR "HMETD" OR "prospektus") ("harga pelaksanaan" OR "dilusi" OR "rasio" OR "cum date" OR "pembeli siaga") saham BEI when:10d',
+  '("PMTHMETD" OR "private placement" OR "tanpa hak memesan efek" OR "investor strategis") ("harga pelaksanaan" OR "RUPSLB" OR "ekuitas" OR "miliar" OR "triliun") saham BEI when:7d',
+  '("stock split" OR "saham bonus" OR "dividen interim" OR "dividen jumbo" OR "borong saham" OR "spin-off" OR "masuk indeks MSCI" OR "masuk indeks FTSE") saham Tbk BEI when:7d',
   '("reverse stock" OR "delisting" OR "PKPU" OR "pailit" OR "suspensi" OR "gagal bayar") saham Tbk BEI when:7d',
-  '("tender offer" OR "penawaran tender wajib" OR "buyback") ("Rp" OR "per saham" OR "miliar" OR "triliun") saham BEI when:14d',
-  'site:emitennews.com ("kontrak" OR "buyback" OR "tender offer" OR "rights issue" OR "PMHMETD" OR "akuisisi" OR "transaksi material" OR "suspensi") when:10d',
+  '("tender offer" OR "penawaran tender wajib" OR "buyback") ("Rp" OR "per saham" OR "miliar" OR "triliun") saham BEI when:10d',
+  'site:emitennews.com ("kontrak" OR "buyback" OR "tender offer" OR "rights issue" OR "PMHMETD" OR "PMTHMETD" OR "private placement" OR "stock split" OR "borong saham" OR "akuisisi" OR "suspensi") when:7d',
 ];
 
 const COUNTERPARTY_RULES: Array<{ pattern: RegExp; label: string }> = [
@@ -241,41 +243,60 @@ function classifyDisclosureCategory(text: string): {
       baseWeight: 48,
     };
   }
-  if (/rights\s+issue|pmhmetd|pmthmetd|hmetd|private\s+placement|inbreng|injeksi\s+aset/i.test(text)) {
-    const hasSpecificTerms = /harga\s+(?:pelaksanaan|tebus|ri)|dilusi|rasio|prospektus|cum\s+date|rp\.?\s*\d+/i.test(
+  if (/rights\s+issue|pmhmetd|pmthmetd|hmetd|private\s+placement|tanpa\s+hak\s+memesan\s+efek|inbreng|injeksi\s+aset/i.test(text)) {
+    const isPrivatePlacement = /pmthmetd|private\s+placement|tanpa\s+hak\s+memesan\s+efek/i.test(text);
+    const hasSpecificTerms = /harga\s+(?:pelaksanaan|tebus|ri)|dilusi|rasio|prospektus|cum\s+date|rupslb|rp\.?\s*\d+/i.test(
       text
     );
     return {
       category: 'RIGHTS_ISSUE_EKSPANSI',
-      label: 'Rights Issue / PMHMETD',
-      baseWeight: hasSpecificTerms ? 47 : 40,
+      label: isPrivatePlacement ? 'Private Placement (PMTHMETD)' : 'Rights Issue / PMHMETD',
+      baseWeight: hasSpecificTerms ? 47 : 42,
     };
   }
   if (/tender\s+offer|penawaran\s+tender\s+wajib|\bmto\b/i.test(text)) {
-    return { category: 'MTO_TENDER_OFFER', label: 'MTO / Tender Offer', baseWeight: 42 };
+    return { category: 'MTO_TENDER_OFFER', label: 'MTO / Tender Offer', baseWeight: 43 };
   }
   if (/buyback|pembelian\s+kembali\s+saham/i.test(text)) {
     return { category: 'BUYBACK_SAHAM', label: 'Buyback Saham', baseWeight: 38 };
   }
-  if (/kontrak\s+baru|menang\s+tender|raih\s+kontrak|transaksi\s+material|proyek\s+baru/i.test(text)) {
+  if (/kontrak\s+baru|menang\s+tender|raih\s+kontrak|transaksi\s+material|proyek\s+baru|kerja\s+sama\s+strategis|teken\s+(?:kontrak|mou|kesepakatan)/i.test(text)) {
     return {
       category: 'KONTRAK_TRANSAKSI_MATERIAL',
       label: 'Kontrak Baru / Transaksi Material',
       baseWeight: 44,
     };
   }
-  if (/akuisisi|pengendali\s+baru|caplok|investor\s+baru\s+serok|borong\s+saham|ambil\s+alih|cspa/i.test(text)) {
+  if (/stock\s+split|pemecahan\s+nilai\s+nominal|saham\s+bonus|spin[\s-]?off|ipo\s+anak\s+usaha|masuk\s+indeks\s+(?:msci|ftse|lq45|idx30)/i.test(text)) {
+    return {
+      category: 'DIVIDEN_LABA_LONJAK',
+      label: 'Stock Split / Saham Bonus / Indeks / Spin-Off',
+      baseWeight: 43,
+    };
+  }
+  if (
+    !/(?:investor\s+asing|asing\s+borong|net\s+buy\s+asing|dana\s+asing|ihsg\s+(?:naik|turun|menguat|melemah))/i.test(text) &&
+    (/(?:pengendali|direksi|direktur|komisaris|bos|founder|pendiri|pemegang\s+saham\s+utama|petinggi|manajemen).{0,45}(?:borong|serok|beli|tambah\s+kepemilikan|akumulasi)\s+saham|tambah\s+kepemilikan\s+saham/i.test(text) ||
+      /(?:borong|serok)\s+saham.{0,45}(?:pengendali|direksi|direktur|komisaris|bos|founder|pendiri)/i.test(text))
+  ) {
+    return {
+      category: 'AKUISISI_INVESTOR_STRATEGIS',
+      label: 'Pengendali / Direksi Borong Saham',
+      baseWeight: 43,
+    };
+  }
+  if (/akuisisi|pengendali\s+baru|caplok|investor\s+(?:baru|strategis)|ambil\s+alih|cspa|keluar\s+(?:dari\s+)?fca|ekuitas\s+positif/i.test(text)) {
     return {
       category: 'AKUISISI_INVESTOR_STRATEGIS',
       label: 'Akuisisi / Investor Strategis',
-      baseWeight: 40,
+      baseWeight: 42,
     };
   }
   if (/laba\s+(?:melonjak|naik|meroket)\s+(?:[5-9]\d|\d{3,})%|dividen\s+(?:jumbo|perdana|final|interim)/i.test(text)) {
     return {
       category: 'DIVIDEN_LABA_LONJAK',
       label: 'Lonjakan Laba / Dividen Jumbo',
-      baseWeight: 32,
+      baseWeight: 36,
     };
   }
   return null;
@@ -385,8 +406,9 @@ function classifyUseOfProceeds(
 
 function extractExerciseOrTenderPrice(text: string, lastPrice: number): number | null {
   const patterns = [
-    /(?:harga\s+(?:penawaran|tender|pelaksanaan|buyback|eksekusi|tebus|konversi|ri)|tawarkan\s+buyback|tender\s+offer(?:\s+di\s+harga)?|maksimal|dipatok(?:\s+di)?|ditetapkan(?:\s+di)?)\s*(?:sebesar\s*)?(?:di\s*)?Rp\.?\s*([\d.,]+)(?:\s*(?:per\s+saham|\/\s*saham|per\s+lembar))?/i,
+    /(?:harga\s+(?:penawaran|tender|pelaksanaan|buyback|eksekusi|tebus|konversi|ri|private\s+placement|pmthmetd|pmhmetd)|tawarkan\s+buyback|tender\s+offer(?:\s+di\s+harga)?|maksimal|dipatok(?:\s+di)?|ditetapkan(?:\s+di)?)\s*(?:sebesar\s*)?(?:di\s*)?Rp\.?\s*([\d.,]+)(?!\s*(?:triliun|t\b|miliar|milyar|m\b|juta))(?:\s*(?:per\s+saham|\/\s*saham|per\s+lembar))?/i,
     /Rp\.?\s*([\d.,]+)\s*(?:per\s+saham|\/\s*saham|per\s+lembar)/i,
+    /\bharga\s*(?:di\s*)?Rp\.?\s*([\d.,]+)(?!\s*(?:triliun|t\b|miliar|milyar|m\b|juta))\b/i,
   ];
   for (const re of patterns) {
     const m = text.match(re);
@@ -680,15 +702,15 @@ export async function scanDisclosureImpactRadar(
     const sortedAll = Array.from(tickerBestEntry.entries()).sort(
       (a, b) => b[1].baseWeight - a[1].baseWeight
     );
-    // Reserve dedicated slots for Rights Issue / Corporate Danger so Buyback noise never crowds them out
+    // Reserve dedicated slots for Rights Issue / PMTHMETD / Corporate Danger + fresh positive catalysts
     const dangerOrRiTargets = sortedAll
       .filter(
         ([, m]) =>
           m.category === 'RISIKO_DILUSI_KORPORASI' || m.category === 'RIGHTS_ISSUE_EKSPANSI'
       )
-      .slice(0, 10);
+      .slice(0, 12);
     const dangerSet = new Set(dangerOrRiTargets.map(([sym]) => sym));
-    const otherTargets = sortedAll.filter(([sym]) => !dangerSet.has(sym)).slice(0, 14);
+    const otherTargets = sortedAll.filter(([sym]) => !dangerSet.has(sym)).slice(0, 16);
     const topTargets = [...dangerOrRiTargets, ...otherTargets];
 
     // Module 2b + 3: Parallel full-body fetch + live Yahoo Finance Market Cap & Price enrichment
@@ -800,8 +822,8 @@ export async function scanDisclosureImpactRadar(
               dangerReasons.push('Aksi Reverse Stock Split — secara historis rawan tekanan jual lanjutan');
             } else if (/\bpkpu\b|pailit|gagal\s+bayar|default/i.test(fullText)) {
               dangerReasons.push('Risiko PKPU / Pailit / Gagal Bayar — bahaya fundamental ekstrem');
-            } else if (/suspensi|digembok/i.test(fullText)) {
-              dangerReasons.push('Suspensi perdagangan BEI — risiko likuiditas terkunci');
+            } else if (/suspensi|digembok|hentikan\s+sementara/i.test(fullText)) {
+              dangerReasons.push('Suspensi / Penghentian Sementara Perdagangan BEI — risiko likuiditas terkunci');
             } else {
               dangerReasons.push('Peringatan Delisting / Risiko Korporasi Kritis');
             }
@@ -829,9 +851,40 @@ export async function scanDisclosureImpactRadar(
               ? 'WASPADA'
               : null;
 
-          // Anti-Sell-on-News check
+          // Early positive catalyst flags (Pola FLMC: PMTHMETD premium / equity turnaround, stock split, insider buy, index inclusion)
+          const isPremiumCapitalRaise =
+            meta.category === 'RIGHTS_ISSUE_EKSPANSI' &&
+            priceGapVsMarketPct !== null &&
+            priceGapVsMarketPct >= 10;
+          const isEquityTurnaroundOrFcaExit =
+            /ekuitas\s+(?:menjadi\s+|berubah\s+|kembali\s+)?positif|keluar\s+(?:dari\s+)?(?:fca|pemantauan\s+khusus)|lepas\s+notasi\s+khusus|perbaikan\s+(?:posisi\s+)?keuangan/i.test(
+              fullText
+            );
+          const isStockSplitOrBonusOrSpinOff =
+            /stock\s+split|pemecahan\s+nilai\s+nominal|saham\s+bonus|spin[\s-]?off|ipo\s+anak\s+usaha/i.test(
+              fullText
+            );
+          const isIndexInclusion =
+            /masuk\s+(?:daftar\s+)?indeks\s+(?:msci|ftse|lq45|idx30)|penghuni\s+baru\s+(?:msci|ftse|lq45|idx30)/i.test(
+              fullText
+            );
+          const isInsiderOpenMarketBuy =
+            !/(?:investor\s+asing|asing\s+borong|net\s+buy\s+asing|dana\s+asing)/i.test(fullText) &&
+            /(?:pengendali|direksi|direktur|komisaris|bos|founder|pendiri|pemegang\s+saham\s+utama|petinggi|manajemen).{0,45}(?:borong|beli|serok|tambah\s+kepemilikan)/i.test(
+              fullText
+            );
+          const isThinLiquidity = market.avgValue20Idr < 500_000_000;
+
+          // Anti-Sell-on-News check (also catches FLMC-like premium PMTHMETD once price already chased close to exercise price)
+          const chasedCloseToExercise =
+            meta.category === 'RIGHTS_ISSUE_EKSPANSI' &&
+            exercisePrice !== null &&
+            priceGapVsMarketPct !== null &&
+            priceGapVsMarketPct > 0 &&
+            priceGapVsMarketPct < 6 &&
+            market.ret5dPct >= 15;
           const pricedInStatus: DisclosureCatalystItem['pricedInStatus'] =
-            market.ret5dPct > 28
+            market.ret5dPct > 28 || chasedCloseToExercise
               ? 'RAWAN_SELL_ON_NEWS'
               : market.ret5dPct > 14
                 ? 'MULAI_GERAK'
@@ -843,20 +896,27 @@ export async function scanDisclosureImpactRadar(
             if (txToMarketCapPct >= 20) score += 32;
             else if (txToMarketCapPct >= 10) score += 18;
             else if (txToMarketCapPct >= 4) score += 10;
-            else if (txToMarketCapPct < 1.5) score -= 10;
+            else if (txToMarketCapPct < 1.5 && !isPremiumCapitalRaise) score -= 10;
           }
           if (uop.code === 'EKSPANSI_PRODUKTIF') score += 18;
           else if (uop.code === 'UTANG_MODAL_KERJA') score -= 28;
 
           if (
             priceGapVsMarketPct !== null &&
-            (meta.category === 'MTO_TENDER_OFFER' || meta.category === 'BUYBACK_SAHAM')
+            (meta.category === 'MTO_TENDER_OFFER' ||
+              meta.category === 'BUYBACK_SAHAM' ||
+              meta.category === 'RIGHTS_ISSUE_EKSPANSI')
           ) {
-            if (priceGapVsMarketPct >= 8) score += 26;
-            else if (priceGapVsMarketPct >= 2) score += 14;
+            if (priceGapVsMarketPct >= 15) score += 28;
+            else if (priceGapVsMarketPct >= 8) score += 22;
+            else if (priceGapVsMarketPct >= 2 && meta.category !== 'RIGHTS_ISSUE_EKSPANSI') score += 14;
             else if (priceGapVsMarketPct < -8) score -= 18;
           }
 
+          if (isEquityTurnaroundOrFcaExit) score += 14;
+          if (isStockSplitOrBonusOrSpinOff) score += 16;
+          if (isIndexInclusion) score += 22;
+          if (isInsiderOpenMarketBuy) score += 18;
           if (counterparty) score += 10;
           if (pricedInStatus === 'BELUM_PRICED_IN') score += 10;
           else if (pricedInStatus === 'RAWAN_SELL_ON_NEWS') score -= 22;
@@ -871,7 +931,8 @@ export async function scanDisclosureImpactRadar(
             score -= 22;
           }
           if (market.avgValue20Idr < 250_000_000) {
-            score -= 14;
+            // Keep thin-liquidity warning instead of burying genuine high-premium PMTHMETD catalysts (like FLMC @ Rp 75)
+            score -= isPremiumCapitalRaise ? 4 : 14;
           }
 
           score = Math.max(5, Math.min(98, Math.round(score)));
@@ -879,6 +940,11 @@ export async function scanDisclosureImpactRadar(
           // Strict Filtering: separate Corporate Danger Alarms from Positive Price Drivers
           const hasHardQuantDriver =
             (txToMarketCapPct !== null && txToMarketCapPct >= 15) ||
+            isPremiumCapitalRaise ||
+            isEquityTurnaroundOrFcaExit ||
+            isStockSplitOrBonusOrSpinOff ||
+            isIndexInclusion ||
+            isInsiderOpenMarketBuy ||
             (priceGapVsMarketPct !== null &&
               priceGapVsMarketPct >= 5 &&
               (meta.category === 'MTO_TENDER_OFFER' || meta.category === 'BUYBACK_SAHAM')) ||
@@ -907,7 +973,9 @@ export async function scanDisclosureImpactRadar(
             (!isGoPrivateOrDelisting || (priceGapVsMarketPct !== null && priceGapVsMarketPct >= 6))
           ) {
             verdict = 'KATALIS_PENGGEREK';
-            verdictLabel = 'Penggerek Harga (Masuk Alert)';
+            verdictLabel = isPremiumCapitalRaise
+              ? 'Penggerek Harga · Premi Pelaksanaan (Pola FLMC)'
+              : 'Penggerek Harga (Masuk Alert)';
           } else if (score >= 46 && !isSub50Fca && uop.code !== 'UTANG_MODAL_KERJA') {
             verdict = 'PANTAU_MODERAT';
             verdictLabel = 'Pantau Moderat';
@@ -916,6 +984,23 @@ export async function scanDisclosureImpactRadar(
           const parts: string[] = [];
           if (dangerReasons.length > 0) {
             parts.push(...dangerReasons);
+          }
+          if (isPremiumCapitalRaise && exercisePrice !== null && priceGapVsMarketPct !== null) {
+            parts.push(
+              `Magnet Arbitrase Premi +${priceGapVsMarketPct}% ke Harga Pelaksanaan Rp ${exercisePrice.toLocaleString('id-ID')}`
+            );
+          }
+          if (isEquityTurnaroundOrFcaExit) {
+            parts.push('Sentimen Perbaikan Ekuitas / Potensi Keluar FCA');
+          }
+          if (isStockSplitOrBonusOrSpinOff) {
+            parts.push('Katalis Aksi Korporasi Positif (Stock Split / Bonus / Spin-Off)');
+          }
+          if (isIndexInclusion) {
+            parts.push('Katalis Masuk Indeks Global / Utama (Potensi Inflow Institusi)');
+          }
+          if (isInsiderOpenMarketBuy) {
+            parts.push('Sinyal Kuat: Pengendali / Direksi Borong Saham Sendiri');
           }
           if (txText) {
             parts.push(
@@ -927,7 +1012,7 @@ export async function scanDisclosureImpactRadar(
           if (uop.code !== 'TIDAK_RELEVAN') {
             parts.push(`Dana: ${uop.label}`);
           }
-          if (exercisePrice !== null && priceGapVsMarketPct !== null) {
+          if (exercisePrice !== null && priceGapVsMarketPct !== null && !isPremiumCapitalRaise) {
             parts.push(
               `Harga Patokan Rp ${exercisePrice.toLocaleString('id-ID')} (${priceGapVsMarketPct >= 0 ? '+' : ''}${priceGapVsMarketPct}% vs pasar)`
             );
@@ -936,11 +1021,18 @@ export async function scanDisclosureImpactRadar(
             parts.push(`Dilusi ${dilutionPct}%`);
           }
           if (counterparty) parts.push(`Pihak: ${counterparty}`);
+          if (isThinLiquidity && verdict === 'KATALIS_PENGGEREK') {
+            parts.push('Peringatan: Likuiditas tipis / cek papan FCA (atur porsi kecil)');
+          }
           if (isSub50Fca) parts.push('Disaring: Harga < Rp 50 (FCA/Pemantauan Khusus)');
           if (isNonBindingProjection) parts.push('Disaring: Masih Target/Proyeksi (Belum Kontrak Resmi)');
           if (isGoPrivateOrDelisting) parts.push('Catatan: Rencana Go Private/Delisting');
           if (pricedInStatus === 'RAWAN_SELL_ON_NEWS') {
-            parts.push(`Rawan Sell on News (5H sudah +${market.ret5dPct}%)`);
+            parts.push(
+              chasedCloseToExercise
+                ? `Sudah dekat harga pelaksanaan (sisa +${priceGapVsMarketPct}%) — rawan Sell on News`
+                : `Rawan Sell on News (5H sudah +${market.ret5dPct}%)`
+            );
           } else if (pricedInStatus === 'BELUM_PRICED_IN' && verdict !== 'BAHAYA_KORPORASI') {
             parts.push(`Belum Priced-In (5H ${market.ret5dPct >= 0 ? '+' : ''}${market.ret5dPct}%)`);
           }
