@@ -7,6 +7,7 @@ interface ConfigStatus {
   cronSecretConfigured: boolean;
   telegramConfigured: boolean;
   telegramBotTokenSet?: boolean;
+  telegramBotTokenValid?: boolean;
   telegramChatIdSet?: boolean;
   discordConfigured: boolean;
   discordWebhookSet?: boolean;
@@ -17,18 +18,18 @@ const VERCEL_JSON_SNIPPET = `{
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.ts": {
-      "maxDuration": 60
-    }
+    "api/index.ts": { "maxDuration": 60 },
+    "api/cron/scan.ts": { "maxDuration": 60 },
+    "api/alerts/test.ts": { "maxDuration": 30 }
   },
   "crons": [
     {
       "path": "/api/cron/scan",
-      "schedule": "40 8 * * 1-5"
+      "schedule": "40 8 * * *"
     }
   ],
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index?__path=$1" },
+    { "source": "/api/((?!cron/scan|alerts/test|index).*)", "destination": "/api/index?__path=$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }`;
@@ -189,11 +190,13 @@ export function DeployCronView() {
                 >
                   {status?.telegramConfigured
                     ? 'Terkonfigurasi (Token & Chat ID siap)'
-                    : status?.telegramBotTokenSet && !status?.telegramChatIdSet
-                      ? 'Kurang TELEGRAM_CHAT_ID'
-                      : !status?.telegramBotTokenSet && status?.telegramChatIdSet
-                        ? 'Kurang TELEGRAM_BOT_TOKEN'
-                        : 'Belum diset di Vercel Env'}
+                    : status?.telegramBotTokenSet && status?.telegramBotTokenValid === false
+                      ? 'Format TELEGRAM_BOT_TOKEN salah'
+                      : status?.telegramBotTokenSet && !status?.telegramChatIdSet
+                        ? 'Kurang TELEGRAM_CHAT_ID'
+                        : !status?.telegramBotTokenSet && status?.telegramChatIdSet
+                          ? 'Kurang TELEGRAM_BOT_TOKEN'
+                          : 'Belum diset di Vercel Env'}
                 </span>
               </div>
               <div className="flex items-center justify-between">

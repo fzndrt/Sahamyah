@@ -577,8 +577,25 @@ export async function scanIdxMarket(options?: {
   return response;
 }
 
+function cleanEnvSecret(raw: string | undefined): string {
+  if (!raw) return '';
+  let val = raw.trim();
+  if (
+    (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+    (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function normalizeTelegramBotToken(raw: string | undefined): string {
+  const cleaned = cleanEnvSecret(raw);
+  return cleaned.replace(/^bot(?=\d+:)/i, '');
+}
+
 export function verifyCronAuthorization(headers: Record<string, string | string[] | undefined>): boolean {
-  const configuredSecret = process.env.CRON_SECRET?.trim();
+  const configuredSecret = cleanEnvSecret(process.env.CRON_SECRET);
   if (!configuredSecret) {
     return true;
   }
@@ -590,8 +607,9 @@ export function verifyCronAuthorization(headers: Record<string, string | string[
     ? headers['x-cron-secret'][0]
     : headers['x-cron-secret'];
 
-  const bearerToken = rawAuth?.startsWith('Bearer ') ? rawAuth.slice(7).trim() : '';
-  const candidate = bearerToken || rawCustom?.trim() || '';
+  const bearerMatch = rawAuth?.match(/^Bearer\s+(.+)$/i);
+  const bearerToken = bearerMatch ? cleanEnvSecret(bearerMatch[1]) : '';
+  const candidate = bearerToken || cleanEnvSecret(rawCustom) || '';
 
   if (!candidate) return false;
 
@@ -604,17 +622,17 @@ export function verifyCronAuthorization(headers: Record<string, string | string[
 }
 
 export function getNotificationConfigStatus() {
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
-  const tgChatId = process.env.TELEGRAM_CHAT_ID?.trim() || '';
-  const discordUrl = process.env.DISCORD_WEBHOOK_URL?.trim() || '';
-  const discordValid =
-    discordUrl.startsWith('https://discord.com/api/webhooks/') ||
-    discordUrl.startsWith('https://discordapp.com/api/webhooks/');
+  const tgToken = normalizeTelegramBotToken(process.env.TELEGRAM_BOT_TOKEN);
+  const tgChatId = cleanEnvSecret(process.env.TELEGRAM_CHAT_ID);
+  const tgTokenValid = isValidTelegramBotToken(tgToken);
+  const discordUrl = cleanEnvSecret(process.env.DISCORD_WEBHOOK_URL);
+  const discordValid = isAllowedDiscordWebhookUrl(discordUrl);
 
   return {
-    cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
-    telegramConfigured: Boolean(tgToken && tgChatId),
+    cronSecretConfigured: Boolean(cleanEnvSecret(process.env.CRON_SECRET)),
+    telegramConfigured: Boolean(tgToken && tgChatId && tgTokenValid),
     telegramBotTokenSet: Boolean(tgToken),
+    telegramBotTokenValid: tgTokenValid,
     telegramChatIdSet: Boolean(tgChatId),
     discordConfigured: discordValid,
     discordWebhookSet: Boolean(discordUrl),
@@ -1873,8 +1891,8 @@ export async function dispatchServerNotifications(text: string): Promise<{
   let discordParts = 0;
   const notes: string[] = [];
 
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
-  const tgChatId = process.env.TELEGRAM_CHAT_ID?.trim() || '';
+  const tgToken = normalizeTelegramBotToken(process.env.TELEGRAM_BOT_TOKEN);
+  const tgChatId = cleanEnvSecret(process.env.TELEGRAM_CHAT_ID);
   if (tgToken && !tgChatId) {
     notes.push('TELEGRAM_CHAT_ID belum diisi di Environment Variables Vercel.');
   } else if (!tgToken && tgChatId) {
@@ -1957,7 +1975,7 @@ export async function dispatchServerNotifications(text: string): Promise<{
     }
   }
 
-  const discordUrl = process.env.DISCORD_WEBHOOK_URL?.trim() || '';
+  const discordUrl = cleanEnvSecret(process.env.DISCORD_WEBHOOK_URL);
   if (discordUrl && !isAllowedDiscordWebhookUrl(discordUrl)) {
     notes.push('DISCORD_WEBHOOK_URL tidak valid (harus diawali https://discord.com/api/webhooks/).');
   } else if (discordUrl) {
@@ -2029,9 +2047,9 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  // Hard serverless scan budget leaves >=18s runway before Vercel's 60s maxDuration so Telegram/Discord dispatch ALWAYS runs
+  // Hard serverless scan budget leaves >=16s runway before Vercel's 60s maxDuration so Telegram/Discord dispatch ALWAYS runs
   const scanStartedAt = Date.now();
-  const totalScanBudgetMs = mode === 'intraday' ? 34_000 : 42_000;
+  const totalScanBudgetMs = mode === 'intraday' ? 36_000 : 44_000;
   const remainingMs = () => Math.max(0, totalScanBudgetMs - (Date.now() - scanStartedAt));
 
   const emptyFallbackScan: MarketScanResponse = {
@@ -2060,22 +2078,22 @@ export async function executeCronScan(
     },
   };
 
-  // Wave 1: Core IDX universe + 5m live day-trade (hard-bounded so Yahoo throttling never stalls the whole cron)
-  const wave1Budget = Math.min(mode === 'intraday' ? 14_000 : 18_000, remainingMs());
-  const [scan, dayTradeScan] = await Promise.all([
-    withTimeBudget(scanIdxMarket({ forceRefresh: forceDaily }), wave1Budget, emptyFallbackScan),
-    withTimeBudget(scanIntradayDayTrade(true), Math.min(11_000, wave1Budget), null),
+  // Wave 1: Corporate Disclosure Catalysts (PACK danger / FLMC early catalysts via RSS) + 5m live day-trade FIRST so they are never starved by Yahoo bulk throttling
+  const wave1Budget = Math.min(11_000, remainingMs());
+  const [disclosureDiscovery, dayTradeScan] = await Promise.all([
+    withTimeBudget(scanDisclosureImpactRadar(mode === 'full' && forceDaily), wave1Budget, null),
+    withTimeBudget(scanIntradayDayTrade(true), wave1Budget, null),
   ]);
 
-  // Wave 2: Pre-surge afternoon + Corporate disclosure catalysts (critical for PACK danger & FLMC early catalysts)
-  const wave2Budget = Math.min(11_000, remainingMs());
-  const [preSurgeDiscovery, disclosureDiscovery] =
+  // Wave 2: Core IDX universe + Pre-surge afternoon radar
+  const wave2Budget = Math.min(mode === 'intraday' ? 14_000 : 18_000, remainingMs());
+  const [scan, preSurgeDiscovery] =
     wave2Budget >= 2500
       ? await Promise.all([
-          withTimeBudget(scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily), wave2Budget, null),
-          withTimeBudget(scanDisclosureImpactRadar(mode === 'full' && forceDaily), wave2Budget, null),
+          withTimeBudget(scanIdxMarket({ forceRefresh: forceDaily }), wave2Budget, emptyFallbackScan),
+          withTimeBudget(scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily), Math.min(11_000, wave2Budget), null),
         ])
-      : [null, null];
+      : [emptyFallbackScan, null];
 
   // Wave 3: IPO + Acquisition radar (full mode only)
   const wave3Budget = Math.min(8_000, remainingMs());

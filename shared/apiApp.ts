@@ -45,7 +45,15 @@ export function createApiApp(): express.Express {
       params.delete('__path');
     }
 
-    if (pathname === '/api/index' || pathname === '/api/index/') {
+    const isRewriteEntry =
+      pathname === '/' ||
+      pathname === '/index' ||
+      pathname === '/api' ||
+      pathname === '/api/' ||
+      pathname === '/api/index' ||
+      pathname === '/api/index/';
+
+    if (isRewriteEntry) {
       const headerOriginal =
         (typeof req.headers['x-vercel-original-path'] === 'string' &&
           req.headers['x-vercel-original-path']) ||
@@ -63,7 +71,12 @@ export function createApiApp(): express.Express {
         const sanitized = rewrittenPath
           .replace(/^\/+/, '')
           .replace(/\/{2,}/g, '/');
-        if (sanitized && !sanitized.includes('..') && !/[\r\n\0]/.test(sanitized)) {
+        if (
+          sanitized &&
+          sanitized !== 'index' &&
+          !sanitized.includes('..') &&
+          !/[\r\n\0]/.test(sanitized)
+        ) {
           restoredPath = `/api/${sanitized}`;
         }
       } else if (headerOriginal) {
