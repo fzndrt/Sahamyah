@@ -23,16 +23,120 @@ interface HundredXRadarPanelProps {
   onInspectSymbol: (symbol: string) => void;
 }
 
+type HundredXFilterMode = 'QUALIFIED' | 'MULTIDAY_CONFIRMED' | 'DNA_SCIENTIFIC' | 'ALL';
+
+interface TrackedMultiDayRecord {
+  symbol: string;
+  firstSeenDate: string;
+  firstSeenPrice: number;
+  lastCheckedDate: string;
+  lastPrice: number;
+  status: HundredXCandidate['multiDayTracking']['status'];
+  shortTag: string;
+  score100x: number;
+  dnaPassed: boolean;
+}
+
+const MULTIDAY_WATCH_KEY = 'pilar_idx_100x_multiday_watch_v1';
+
+function loadTrackedWatchlist(): TrackedMultiDayRecord[] {
+  try {
+    const raw = localStorage.getItem(MULTIDAY_WATCH_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getMultiDayBadgeClass(status: HundredXCandidate['multiDayTracking']['status']): string {
+  switch (status) {
+    case 'TREN_PANJANG_TERKONFIRMASI':
+      return 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300';
+    case 'UJI_KONSISTENSI':
+      return 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300';
+    case 'GAGAL_FOMO_SESAAT':
+      return 'border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300';
+    default:
+      return 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300';
+  }
+}
+
 export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps) {
   const [data, setData] = useState<HundredXRadarResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [qualifiedOnly, setQualifiedOnly] = useState(true);
+  const [filterMode, setFilterMode] = useState<HundredXFilterMode>('QUALIFIED');
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const [auditQuery, setAuditQuery] = useState('');
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [trackedWatch, setTrackedWatch] = useState<TrackedMultiDayRecord[]>(() =>
+    loadTrackedWatchlist()
+  );
+
+  const syncWatchlistFromCandidates = useCallback((items: HundredXCandidate[]) => {
+    const eligible = items.filter(
+      (c) =>
+        c.verdict === 'KANDIDAT_EMAS_100X' ||
+        c.verdict === 'RADAR_DINI_100X' ||
+        c.dnaScientificPassed
+    );
+    if (eligible.length === 0) return;
+    setTrackedWatch((prev) => {
+      const map = new Map(prev.map((r) => [r.symbol, r]));
+      const today = new Date().toISOString().slice(0, 10);
+      for (const c of eligible) {
+        const existing = map.get(c.symbol);
+        map.set(c.symbol, {
+          symbol: c.symbol,
+          firstSeenDate: existing?.firstSeenDate ?? c.multiDayTracking.firstSignalDate ?? today,
+          firstSeenPrice: existing?.firstSeenPrice ?? c.multiDayTracking.firstSignalPrice ?? c.lastPrice,
+          lastCheckedDate: c.lastDate || today,
+          lastPrice: c.lastPrice,
+          status: c.multiDayTracking.status,
+          shortTag: c.multiDayTracking.shortTag,
+          score100x: c.score100x,
+          dnaPassed: c.dnaScientificPassed,
+        });
+      }
+      const next = Array.from(map.values())
+        .sort((a, b) => {
+          const rank = (s: TrackedMultiDayRecord['status']) =>
+            s === 'TREN_PANJANG_TERKONFIRMASI'
+              ? 4
+              : s === 'UJI_KONSISTENSI'
+                ? 3
+                : s === 'DETEKSI_AWAL'
+                  ? 2
+                  : 1;
+          const d = rank(b.status) - rank(a.status);
+          if (d !== 0) return d;
+          return b.score100x - a.score100x;
+        })
+        .slice(0, 20);
+      try {
+        localStorage.setItem(MULTIDAY_WATCH_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const removeTrackedSymbol = (sym: string) => {
+    setTrackedWatch((prev) => {
+      const next = prev.filter((r) => r.symbol !== sym);
+      try {
+        localStorage.setItem(MULTIDAY_WATCH_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const loadRadar = useCallback(async (forceRefresh = false) => {
     if (forceRefresh) setRefreshing(true);
@@ -48,6 +152,7 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
         throw new Error(json?.error || `Gagal memuat Radar Pemburu 100x (HTTP ${res.status})`);
       }
       setData(json);
+      syncWatchlistFromCandidates(json.candidates);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Gagal memuat Radar Pemburu 100x Micro-Cap BEI.'
@@ -56,7 +161,7 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [syncWatchlistFromCandidates]);
 
   useEffect(() => {
     loadRadar(false);
@@ -95,6 +200,13 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
                 audited.marketCapTrillionIdr !== null && audited.marketCapTrillionIdr <= 2 ? 1 : 0,
               tightFloatCount:
                 audited.insiderPct !== null && audited.insiderPct >= 60 ? 1 : 0,
+              dnaScientificCount: audited.dnaScientificPassed ? 1 : 0,
+              confirmedLongTrendCount:
+                audited.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI' ? 1 : 0,
+              consistencyTestCount:
+                audited.multiDayTracking.status === 'UJI_KONSISTENSI' ? 1 : 0,
+              fomoFailedCount:
+                audited.multiDayTracking.status === 'GAGAL_FOMO_SESAAT' ? 1 : 0,
             },
             candidates: [audited],
           };
@@ -116,11 +228,22 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
             tightFloatCount: nextList.filter(
               (c) => c.insiderPct !== null && c.insiderPct >= 60
             ).length,
+            dnaScientificCount: nextList.filter((c) => c.dnaScientificPassed).length,
+            confirmedLongTrendCount: nextList.filter(
+              (c) => c.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI'
+            ).length,
+            consistencyTestCount: nextList.filter(
+              (c) => c.multiDayTracking.status === 'UJI_KONSISTENSI'
+            ).length,
+            fomoFailedCount: nextList.filter(
+              (c) => c.multiDayTracking.status === 'GAGAL_FOMO_SESAAT'
+            ).length,
           },
           candidates: nextList,
         };
       });
-      setQualifiedOnly(false);
+      syncWatchlistFromCandidates([audited]);
+      setFilterMode('ALL');
       setSelectedSymbol(audited.symbol);
       setAuditQuery('');
     } catch (err) {
@@ -134,11 +257,24 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
 
   const visibleList = useMemo(() => {
     const all = data?.candidates ?? [];
-    if (!qualifiedOnly) return all;
+    if (filterMode === 'ALL') return all;
+    if (filterMode === 'MULTIDAY_CONFIRMED') {
+      return all.filter(
+        (c) =>
+          c.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI' ||
+          c.multiDayTracking.status === 'UJI_KONSISTENSI'
+      );
+    }
+    if (filterMode === 'DNA_SCIENTIFIC') {
+      return all.filter((c) => c.dnaScientificPassed);
+    }
     return all.filter(
-      (c) => c.verdict === 'KANDIDAT_EMAS_100X' || c.verdict === 'RADAR_DINI_100X'
+      (c) =>
+        c.verdict === 'KANDIDAT_EMAS_100X' ||
+        c.verdict === 'RADAR_DINI_100X' ||
+        c.dnaScientificPassed
     );
-  }, [data, qualifiedOnly]);
+  }, [data, filterMode]);
 
   const selected = useMemo(() => {
     if (selectedSymbol) {
@@ -155,27 +291,37 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-400">
-                Sub-Judul Alert [3C] · Fusi Sinyal Dalam + Luar Perusahaan
+                Sub-Judul Alert [3C] · Fusi DNA Ilmiah 100x (MGLV/CBRE/TRUK/PGUN) + Pelacak Multi-Hari Anti-FOMO
               </p>
               <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100">
-                Radar Pemburu 100x — Micro-Cap Transformasi &amp; Injeksi Aset
+                Radar Pemburu 100x — DNA Suplai Ketat, Pivot KBLI &amp; Pantauan Multi-Hari
               </h2>
               <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                Terus memindai dan menggabungkan <strong className="text-slate-900 dark:text-slate-100">4 sinyal internal</strong> (runway Market Cap kecil, kunci barang insider &ge;60%, audit laporan keuangan/neraca, akumulasi pra-euforia) dengan <strong className="text-slate-900 dark:text-slate-100">3 sinyal eksternal</strong> (masuknya konglomerat/investor global, skala injeksi aset/kontrak vs MCap, dan sektor super-siklus 2026–2030) agar peluang langka tidak terlewat.
+                Menyatukan <strong className="text-slate-900 dark:text-slate-100">4 pilar ilmiah multi-bagger</strong> (inelastisitas suplai MCap &le;Rp 500M / Float &lt;15%, pivot KBLI/backdoor/kontrak jumbo, jejak Stealth Probe 60H, dan proteksi Stop Puncak -22%) dengan <strong className="text-slate-900 dark:text-slate-100">uji konsistensi multi-hari otomatis</strong> (H+1..4 Deteksi Awal &rarr; H+5..14 Uji Konsistensi &rarr; H+12+ Tren Panjang Terkonfirmasi) agar FOMO sesaat langsung tersaring.
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setQualifiedOnly((v) => !v)}
-                className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  qualifiedOnly
-                    ? 'border-amber-600 bg-amber-100/80 text-amber-900 dark:border-amber-500/70 dark:bg-amber-950/60 dark:text-amber-300'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
-                }`}
-              >
-                {qualifiedOnly ? '✓ Lolos Alert [3C] Saja' : 'Tampilkan Semua'}
-              </button>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {(
+                [
+                  { id: 'QUALIFIED', label: 'Lolos [3C]' },
+                  { id: 'MULTIDAY_CONFIRMED', label: 'Uji Multi-Hari ✓' },
+                  { id: 'DNA_SCIENTIFIC', label: 'DNA 100X' },
+                  { id: 'ALL', label: 'Semua' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterMode(tab.id)}
+                  className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    filterMode === tab.id
+                      ? 'border-amber-600 bg-amber-100/80 text-amber-900 dark:border-amber-500/70 dark:bg-amber-950/60 dark:text-amber-300'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
               <button
                 type="button"
                 onClick={() => loadRadar(true)}
@@ -194,46 +340,46 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
           <div className="grid grid-cols-2 divide-x divide-slate-200 sm:grid-cols-4 lg:col-span-7 dark:divide-slate-800">
             <div className="p-4">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Kandidat Emas 100x
+                Tren Panjang ★ / Uji
+              </p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {(data?.summary.confirmedLongTrendCount ?? 0) + (data?.summary.consistencyTestCount ?? 0)}
+              </p>
+              <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                {data?.summary.confirmedLongTrendCount ?? 0} Terkonfirmasi · {data?.summary.consistencyTestCount ?? 0} Uji H+5
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Lolos DNA 100x
               </p>
               <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                {data?.summary.dnaScientificCount ?? 0}
+              </p>
+              <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                Suplai Ketat / Pivot KBLI
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Kandidat Emas [3C]
+              </p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
                 {data?.summary.goldenCandidatesCount ?? 0}
               </p>
               <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                Skor &ge;68 · Masuk Alert [3C]
+                Radar Dini: {data?.summary.earlyRadarCount ?? 0}
               </p>
             </div>
             <div className="p-4">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Radar Dini 100x
+                FOMO Disaring ✕
               </p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                {data?.summary.earlyRadarCount ?? 0}
-              </p>
-              <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                Tahap Pantau Awal
-              </p>
-            </div>
-            <div className="p-4">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Micro-Cap &le; Rp 2T
-              </p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {data?.summary.microCapUnder2TCount ?? 0}
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-red-600 dark:text-red-400">
+                {data?.summary.fomoFailedCount ?? 0}
               </p>
               <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                Ruang Matematis Lebar
-              </p>
-            </div>
-            <div className="p-4">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Barang Terkunci &ge;60%
-              </p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {data?.summary.tightFloatCount ?? 0}
-              </p>
-              <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                {data?.scannedAt ? `Update ${formatWibTime(data.scannedAt)}` : 'Insider KSEI/Yahoo'}
+                {data?.scannedAt ? `Update ${formatWibTime(data.scannedAt)}` : 'Anti-Pump & Dump'}
               </p>
             </div>
           </div>
@@ -287,6 +433,60 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
           </div>
         </div>
 
+        {/* Auto-Saved Multi-Day Watchlist Ribbon (Tracks Detected Candidates Across Days) */}
+        {trackedWatch.length > 0 && (
+          <div className="border-t border-slate-200 bg-slate-50/80 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/50">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                Daftar Pantauan Multi-Hari Tersimpan ({trackedWatch.length}) — Klik Emiten untuk Uji Ulang Live
+              </p>
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                Otomatis merekam tanggal &amp; harga awal deteksi untuk membedakan tren panjang vs FOMO
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {trackedWatch.map((rec) => {
+                const pct =
+                  rec.firstSeenPrice > 0
+                    ? ((rec.lastPrice - rec.firstSeenPrice) / rec.firstSeenPrice) * 100
+                    : 0;
+                return (
+                  <div
+                    key={rec.symbol}
+                    className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] ${getMultiDayBadgeClass(rec.status)}`}
+                  >
+                    <button
+                      type="button"
+                      disabled={auditLoading}
+                      onClick={() => runManualAudit(rec.symbol)}
+                      className="inline-flex items-center gap-1.5 font-mono font-bold hover:underline"
+                      title={`Terdeteksi sejak ${rec.firstSeenDate} di ${formatRp(rec.firstSeenPrice)} — klik untuk uji ulang terbaru`}
+                    >
+                      {rec.dnaPassed && <span>[DNA]</span>}
+                      <span>{rec.symbol}</span>
+                      <span className="font-sans text-[10px] font-semibold opacity-90">
+                        {rec.shortTag}
+                      </span>
+                      <span className="text-[10px] tabular-nums">
+                        ({pct >= 0 ? '+' : ''}
+                        {pct.toFixed(1)}%)
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeTrackedSymbol(rec.symbol)}
+                      className="ml-0.5 opacity-60 hover:opacity-100"
+                      title="Hapus dari daftar pantauan"
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {error && (
           <div className="border-t border-red-200 bg-red-50 px-5 py-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
             {error}
@@ -328,27 +528,22 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
                       }`}
                     >
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getMultiDayBadgeClass(item.multiDayTracking.status)}`}
+                          >
+                            {item.multiDayTracking.shortTag}
+                          </span>
+                          {item.dnaScientificPassed && (
+                            <span className="rounded border border-amber-400/80 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                              {item.hasKbliOrSectorPivot ? 'DNA · KBLI' : 'DNA 100X'}
+                            </span>
+                          )}
                           <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
                             {item.symbol}
                           </span>
-                          <span
-                            className={`text-[10px] font-bold uppercase tracking-wide ${
-                              item.verdict === 'KANDIDAT_EMAS_100X'
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : item.verdict === 'RADAR_DINI_100X'
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {item.verdict === 'KANDIDAT_EMAS_100X'
-                              ? 'EMAS [3C]'
-                              : item.verdict === 'RADAR_DINI_100X'
-                                ? 'RADAR DINI'
-                                : 'DISARING'}
-                          </span>
                         </div>
-                        <div className="max-w-[200px] truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        <div className="mt-0.5 max-w-[230px] truncate text-[11px] text-slate-500 dark:text-slate-400">
                           {item.name}
                         </div>
                         <div className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500">
@@ -368,6 +563,11 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
                         >
                           {formatSignedPct(item.changePct)} · +{item.gainFrom52wLowPct.toFixed(0)}% 52W
                         </div>
+                        {item.multiDayTracking.gainSinceFirstSignalPct !== null && (
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Sejak H+1: {formatSignedPct(item.multiDayTracking.gainSinceFirstSignalPct)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums">
                         <div className="text-sm font-bold text-amber-800 dark:text-amber-300">
@@ -404,7 +604,11 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
                           {formatRp(item.weeklyEma20)}
                         </div>
                         <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {item.aboveWeeklyEma20 ? 'Di atas EMA20W' : 'Di bawah EMA20W'}
+                          {item.multiDayTracking.peakDrawdownStop
+                            ? `Stop -22%: ${formatRp(item.multiDayTracking.peakDrawdownStop)}`
+                            : item.aboveWeeklyEma20
+                              ? 'Di atas EMA20W'
+                              : 'Di bawah EMA20W'}
                         </div>
                       </td>
                     </tr>
@@ -457,6 +661,51 @@ export function HundredXRadarPanel({ onInspectSymbol }: HundredXRadarPanelProps)
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             </div>
+          </div>
+
+          {/* Multi-Day Persistence Anti-FOMO Verification Bar */}
+          <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${getMultiDayBadgeClass(selected.multiDayTracking.status)}`}
+                >
+                  {selected.multiDayTracking.statusLabel}
+                </span>
+                {selected.dnaScientificTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                {selected.multiDayTracking.firstSignalDate && (
+                  <span>
+                    Sinyal Awal: <strong>{selected.multiDayTracking.firstSignalDate}</strong> (
+                    {formatRp(selected.multiDayTracking.firstSignalPrice ?? selected.lastPrice)})
+                  </span>
+                )}
+                <span>
+                  EMA20 15H: <strong>{selected.multiDayTracking.daysAboveEma20Last15}/15</strong>
+                </span>
+                {selected.multiDayTracking.upDownVolRatioSinceSignal !== null && (
+                  <span>
+                    Vol Beli/Jual: <strong>{selected.multiDayTracking.upDownVolRatioSinceSignal}x</strong>
+                  </span>
+                )}
+                {selected.multiDayTracking.peakDrawdownStop !== null && (
+                  <span className="text-red-700 dark:text-red-400">
+                    Stop Puncak -22%: <strong>{formatRp(selected.multiDayTracking.peakDrawdownStop)}</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
+              {selected.multiDayTracking.verdictDetail}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-2 lg:divide-x lg:divide-y-0 dark:divide-slate-800">

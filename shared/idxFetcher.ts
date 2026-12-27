@@ -1159,41 +1159,77 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
   }
 
   // =========================================================================
-  // [3C] JUDUL TAMBAHAN KHUSUS: RADAR PEMBURU 100X — MICRO-CAP TRANSFORMASI
+  // [3C] RADAR PEMBURU 100X — DNA ILMIAH & PANTAUAN MULTI-HARI ANTI-FOMO
   // =========================================================================
+  const hundredXBySym = new Map((report.hundredXRadar ?? []).map((h) => [h.symbol, h]));
   const hundredXPicks = (report.hundredXRadar ?? [])
-    .filter((h) => h.verdict === 'KANDIDAT_EMAS_100X' || h.verdict === 'RADAR_DINI_100X')
-    .slice(0, 4);
+    .filter(
+      (h) =>
+        h.verdict === 'KANDIDAT_EMAS_100X' ||
+        h.verdict === 'RADAR_DINI_100X' ||
+        h.dnaScientificPassed
+    )
+    .sort((a, b) => {
+      const rank = (s?: string) =>
+        s === 'TREN_PANJANG_TERKONFIRMASI'
+          ? 4
+          : s === 'UJI_KONSISTENSI'
+            ? 3
+            : s === 'DETEKSI_AWAL'
+              ? 2
+              : 1;
+      const dRank = rank(b.multiDayStatus) - rank(a.multiDayStatus);
+      if (dRank !== 0) return dRank;
+      return b.score100x - a.score100x;
+    })
+    .slice(0, 5);
   lines.push('');
   lines.push(
-    `[3C] RADAR PEMBURU 100X — MICRO-CAP TRANSFORMASI & INJEKSI ASET (${hundredXPicks.length}):`
+    `[3C] RADAR PEMBURU 100X — DNA MULTI-BAGGER & PANTAUAN MULTI-HARI (${hundredXPicks.length}):`
   );
   if (hundredXPicks.length > 0) {
     hundredXPicks.forEach((h) => {
       const lotCost = formatRupiah(h.lastPrice * 100);
       const budgetTag = h.lastPrice <= 3000 ? ' | <2Jt' : '';
-      const tierTag = h.verdict === 'KANDIDAT_EMAS_100X' ? 'KANDIDAT EMAS' : 'RADAR DINI';
+      const dnaPrefix = h.dnaScientificPassed
+        ? h.hasKbliOrSectorPivot
+          ? 'DNA 100X · KBLI/PIVOT'
+          : 'DNA 100X · SUPLAI KETAT'
+        : h.verdict === 'KANDIDAT_EMAS_100X'
+          ? 'KANDIDAT EMAS'
+          : 'RADAR DINI';
+      const multiDayTag = h.multiDayLabel
+        ? ` · ${h.multiDayLabel}`
+        : h.trackedTradingDays != null && h.trackedTradingDays > 0
+          ? ` · H+${h.trackedTradingDays}`
+          : '';
+      const sinceStartPart =
+        h.firstSignalPrice != null && h.gainSinceFirstSignalPct != null && (h.trackedTradingDays ?? 0) > 0
+          ? ` · Sejak H+1 ${formatRupiah(h.firstSignalPrice)} (${h.gainSinceFirstSignalPct >= 0 ? '+' : ''}${h.gainSinceFirstSignalPct}%)`
+          : '';
       const mcapTag =
         h.marketCapTrillionIdr !== null ? `MCap Rp ${h.marketCapTrillionIdr}T` : 'MCap Kecil';
       const insTag = h.insiderPct !== null ? ` · Insider ${h.insiderPct.toFixed(0)}%` : '';
       const backerTag = h.conglomerateOrInvestor ? ` · ${h.conglomerateOrInvestor}` : '';
       const txTag = h.txToMarketCapPct !== null ? ` · Aset/Kontrak ${h.txToMarketCapPct}% MCap` : '';
-      const themeTag = h.themeSector ? ` · ${h.themeSector}` : '';
+      const peakStopTag = h.peakDrawdownStop
+        ? ` · Stop Puncak -22% ${formatRupiah(h.peakDrawdownStop)}`
+        : '';
       lines.push(
-        `- ${h.symbol} (${formatRupiah(h.lastPrice)} · ${lotCost}/lot${budgetTag}) [${tierTag} · Skor 100X ${h.score100x}/100] · ${mcapTag}${insTag}${backerTag}${txTag}${themeTag} | Dalam: ${h.internalSummary} | Trail EMA20W ${formatRupiah(h.trailingEma20w)}`
+        `- [${dnaPrefix}${multiDayTag}] ${h.symbol} (${formatRupiah(h.lastPrice)} · ${lotCost}/lot${budgetTag}) [Skor ${h.score100x}/100] · ${mcapTag}${insTag}${backerTag}${txTag}${sinceStartPart} | Trail EMA20W ${formatRupiah(h.trailingEma20w)}${peakStopTag}`
       );
     });
     lines.push(
-      '  Strategi Barbell 100X: Alokasi maks 15–20% total portofolio (maks 5%/emiten), cicil bertahap di dekat EMA20 Mingguan, tahan multi-jilid selama pengendali/injeksi aset berjalan.'
+      '  Uji Anti-FOMO: H+1..4 = Deteksi Awal (pantau dulu/test kecil), H+5..14 = Uji Konsistensi (bertahan di atas base), H+12+ = Tren Panjang Terkonfirmasi. Wajib kawal EMA20W & Stop Puncak -22%.'
     );
   } else {
     lines.push(
-      '- Belum ada micro-cap transformasi yang memenuhi syarat ketat dalam+luar (MCap kecil + pengendali/injeksi aset + barang terkunci) saat ini.'
+      '- Belum ada micro-cap transformasi yang memenuhi syarat ketat DNA ilmiah + pantauan multi-hari saat ini.'
     );
   }
 
   // =========================================================================
-  // [3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (POLA IDEA JUL-SEP)
+  // [3D] RADAR PRA-KATALIS — STEALTH PROBE & CANGKANG BANGUN (TERINTEGRASI MULTI-HARI)
   // =========================================================================
   const stealthProbeAndAwakening = (report.stealthBaseRadar ?? [])
     .filter(
@@ -1221,6 +1257,12 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         s.stealthPatternType === 'AWAKENING_BREAKOUT'
           ? 'FASE B: CANGKANG BANGUN'
           : 'FASE A: STEALTH PROBE';
+      const hxMatch = hundredXBySym.get(s.symbol);
+      const unifiedPrefix = hxMatch?.multiDayLabel
+        ? `${hxMatch.dnaScientificPassed ? 'DNA 100X · ' : ''}${hxMatch.multiDayLabel} · `
+        : s.weeksInZone >= 2
+          ? `M+${s.weeksInZone} BERTAHAN · `
+          : '';
       const boxText =
         s.boxLow60d && s.boxHigh60d
           ? `Kotak ${formatRupiah(s.boxLow60d)}–${formatRupiah(s.boxHigh60d)} (${s.boxRangePct60d ?? 0}%)`
@@ -1233,11 +1275,11 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
         s.marketCapTrillionIdr != null ? ` · MCap Rp ${s.marketCapTrillionIdr}T` : '';
       const clFloor = s.cutLossBase ?? s.trailingStopWeeklyEma20;
       lines.push(
-        `- ${s.symbol} (${formatRupiah(s.lastPrice)} · ${lotCost}/lot${budgetTag}) [${phaseTag}] · ${boxText}${probeText}${mcapText} | CL Lantai ${formatRupiah(clFloor)}`
+        `- [${unifiedPrefix}${phaseTag}] ${s.symbol} (${formatRupiah(s.lastPrice)} · ${lotCost}/lot${budgetTag}) · ${boxText}${probeText}${mcapText} | CL Lantai ${formatRupiah(clFloor)}`
       );
     });
     lines.push(
-      '  Strategi Pra-Katalis: Fase A (Stealth Probe) = pantau/cicil sangat kecil di lantai kotak; Fase B (Cangkang Bangun) = tambah porsi terukur saat breakout atap kotak. WAJIB Cut Loss jika jebol lantai kotak.'
+      '  Strategi Pra-Katalis: Fase A (Stealth Probe) = pantau/cicil sangat kecil di lantai kotak; Fase B (Cangkang Bangun) = pantau bertahan multi-hari & tambah terukur di atas atap kotak. WAJIB CL jika jebol lantai.'
     );
   } else {
     lines.push(
@@ -1486,6 +1528,8 @@ export function buildIntraday5mAlertMessage(
     });
   }
 
+  const hundredXLiveMap = new Map((report.hundredXRadar ?? []).map((h) => [h.symbol, h]));
+
   const disclosureBreakLines: string[] = [];
   for (const d of report.disclosureCatalysts ?? []) {
     const hasBigPremiumRoom =
@@ -1499,6 +1543,11 @@ export function buildIntraday5mAlertMessage(
     }
     if (seen.has(d.symbol)) continue;
     seen.add(d.symbol);
+    const hxOverlap = hundredXLiveMap.get(d.symbol);
+    const overlapPrefix =
+      hxOverlap && (hxOverlap.dnaScientificPassed || hxOverlap.verdict === 'KANDIDAT_EMAS_100X')
+        ? `[+DNA 100X · ${hxOverlap.multiDayLabel ?? `Skor ${hxOverlap.score100x}`}] `
+        : '';
     const txInfo = d.transactionValueText
       ? d.txToMarketCapPct !== null
         ? ` · ${d.transactionValueText} (${d.txToMarketCapPct}% MCap)`
@@ -1512,27 +1561,36 @@ export function buildIntraday5mAlertMessage(
     const statusTag =
       d.pricedInStatus === 'BELUM_PRICED_IN' ? 'Belum Priced-In' : 'Ruang Premi Masih Lebar';
     disclosureBreakLines.push(
-      `- ${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${d.categoryLabel} · Skor ${d.impactScore}]${txInfo}${gapInfo}${thinTag} · ${statusTag}`
+      `- ${overlapPrefix}${d.symbol} (${formatRupiah(d.lastPrice)}, ${d.changePct >= 0 ? '+' : ''}${d.changePct.toFixed(1)}%) [${d.categoryLabel} · Skor ${d.impactScore}]${txInfo}${gapInfo}${thinTag} · ${statusTag}`
     );
   }
 
   const hundredXGoldenLines: string[] = [];
   for (const h of report.hundredXRadar ?? []) {
-    if (
-      h.verdict !== 'KANDIDAT_EMAS_100X' ||
-      h.score100x < 74 ||
-      h.gainFrom52wLowPct > 130
-    ) {
+    if (h.multiDayStatus === 'GAGAL_FOMO_SESAAT') continue;
+    const isMultiDayConfirmedDna =
+      Boolean(h.dnaScientificPassed) &&
+      (h.multiDayStatus === 'TREN_PANJANG_TERKONFIRMASI' || h.multiDayStatus === 'UJI_KONSISTENSI') &&
+      h.score100x >= 64;
+    const isGoldenEarly = h.verdict === 'KANDIDAT_EMAS_100X' && h.score100x >= 72;
+    if ((!isGoldenEarly && !isMultiDayConfirmedDna) || h.gainFrom52wLowPct > 180) {
       continue;
     }
     if (seen.has(h.symbol)) continue;
     seen.add(h.symbol);
+    const dnaBadge = h.dnaScientificPassed
+      ? h.hasKbliOrSectorPivot
+        ? 'DNA 100X · KBLI'
+        : 'DNA 100X · SUPLAI KETAT'
+      : 'PEMBURU 100X';
+    const dayTag = h.multiDayLabel ? ` · ${h.multiDayLabel}` : '';
     const mcapPart =
       h.marketCapTrillionIdr !== null ? `MCap Rp ${h.marketCapTrillionIdr}T` : 'Micro-Cap';
     const backerPart = h.conglomerateOrInvestor ? ` · ${h.conglomerateOrInvestor}` : '';
     const txPart = h.txToMarketCapPct !== null ? ` · ${h.txToMarketCapPct}% MCap` : '';
+    const peakStopPart = h.peakDrawdownStop ? ` · Stop -22% ${formatRupiah(h.peakDrawdownStop)}` : '';
     hundredXGoldenLines.push(
-      `- ${h.symbol} (${formatRupiah(h.lastPrice)}, ${h.changePct >= 0 ? '+' : ''}${h.changePct.toFixed(1)}%) [PEMBURU 100X · Skor ${h.score100x}] ${mcapPart}${backerPart}${txPart} · Trail EMA20W ${formatRupiah(h.trailingEma20w)}`
+      `- [${dnaBadge}${dayTag}] ${h.symbol} (${formatRupiah(h.lastPrice)}, ${h.changePct >= 0 ? '+' : ''}${h.changePct.toFixed(1)}%) [Skor ${h.score100x}] ${mcapPart}${backerPart}${txPart} · Trail EMA20W ${formatRupiah(h.trailingEma20w)}${peakStopPart}`
     );
   }
 
@@ -1569,6 +1627,12 @@ export function buildIntraday5mAlertMessage(
       s.stealthPatternType === 'AWAKENING_BREAKOUT'
         ? 'FASE B: CANGKANG BANGUN'
         : 'FASE A: STEALTH PROBE';
+    const hxOverlap = hundredXLiveMap.get(s.symbol);
+    const unifiedPrefix = hxOverlap?.multiDayLabel
+      ? `${hxOverlap.dnaScientificPassed ? 'DNA 100X · ' : ''}${hxOverlap.multiDayLabel} · `
+      : s.weeksInZone >= 2
+        ? `M+${s.weeksInZone} BERTAHAN · `
+        : '';
     const boxPart =
       s.boxLow60d && s.boxHigh60d
         ? `Kotak ${formatRupiah(s.boxLow60d)}–${formatRupiah(s.boxHigh60d)} (${s.boxRangePct60d ?? 0}%)`
@@ -1581,7 +1645,7 @@ export function buildIntraday5mAlertMessage(
       s.marketCapTrillionIdr != null ? ` · MCap Rp ${s.marketCapTrillionIdr}T` : '';
     const clFloor = s.cutLossBase ?? s.trailingStopWeeklyEma20;
     stealthProbeLiveLines.push(
-      `- ${s.symbol} (${formatRupiah(s.lastPrice)}, ${s.changePct >= 0 ? '+' : ''}${s.changePct.toFixed(1)}%) [${phaseTag}] · ${boxPart}${probePart}${mcapPart} | CL Lantai ${formatRupiah(clFloor)}`
+      `- [${unifiedPrefix}${phaseTag}] ${s.symbol} (${formatRupiah(s.lastPrice)}, ${s.changePct >= 0 ? '+' : ''}${s.changePct.toFixed(1)}%) · ${boxPart}${probePart}${mcapPart} | CL Lantai ${formatRupiah(clFloor)}`
     );
   }
 
@@ -1659,10 +1723,10 @@ export function buildIntraday5mAlertMessage(
   if (hundredXGoldenLines.length > 0) {
     lines.push('');
     lines.push(
-      `[RADAR PEMBURU 100X — KESEMPATAN DINI MICRO-CAP (${Math.min(hundredXGoldenLines.length, 2)})]:`
+      `[RADAR PEMBURU 100X — DNA ILMIAH & PANTAUAN MULTI-HARI (${Math.min(hundredXGoldenLines.length, 3)})]:`
     );
-    hundredXGoldenLines.slice(0, 2).forEach((t) => lines.push(t));
-    lines.push('  Barbell 100X: Porsi maks 5%/emiten, cicil dekat EMA20 Mingguan, pantau eksekusi korporasi.');
+    hundredXGoldenLines.slice(0, 3).forEach((t) => lines.push(t));
+    lines.push('  Uji Anti-FOMO: Prioritaskan H+5..14 (Uji Konsistensi) & H+12+ (Tren Panjang ★), porsi 1–5%/emiten, disiplin Trail EMA20W & Stop Puncak -22%.');
   }
   lines.push('');
   lines.push(
@@ -2326,7 +2390,7 @@ export async function executeCronScan(
         })()
       : undefined,
     hundredXRadar: hundredXDiscovery
-      ? hundredXDiscovery.candidates.slice(0, 10).map((h) => ({
+      ? hundredXDiscovery.candidates.slice(0, 12).map((h) => ({
           symbol: h.symbol,
           name: h.name,
           lastPrice: h.lastPrice,
@@ -2345,6 +2409,17 @@ export async function executeCronScan(
           sharpThesis: h.sharpThesis,
           riskNote: h.riskNote,
           trailingEma20w: h.weeklyEma20,
+          peakDrawdownStop: h.multiDayTracking.peakDrawdownStop,
+          dnaScientificPassed: h.dnaScientificPassed,
+          dnaScientificTags: h.dnaScientificTags,
+          hasKbliOrSectorPivot: h.hasKbliOrSectorPivot,
+          probes60dCount: h.probes60dCount,
+          multiDayStatus: h.multiDayTracking.status,
+          multiDayLabel: h.multiDayTracking.shortTag,
+          trackedTradingDays: h.multiDayTracking.trackedTradingDays,
+          firstSignalDate: h.multiDayTracking.firstSignalDate,
+          firstSignalPrice: h.multiDayTracking.firstSignalPrice,
+          gainSinceFirstSignalPct: h.multiDayTracking.gainSinceFirstSignalPct,
           sourceUrl: h.sourceUrl,
         }))
       : undefined,

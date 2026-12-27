@@ -656,6 +656,17 @@ export interface CronScanReport {
     sharpThesis: string;
     riskNote: string;
     trailingEma20w: number;
+    peakDrawdownStop?: number | null;
+    dnaScientificPassed?: boolean;
+    dnaScientificTags?: string[];
+    hasKbliOrSectorPivot?: boolean;
+    probes60dCount?: number;
+    multiDayStatus?: MultiDayTrendStatus;
+    multiDayLabel?: string;
+    trackedTradingDays?: number;
+    firstSignalDate?: string | null;
+    firstSignalPrice?: number | null;
+    gainSinceFirstSignalPct?: number | null;
     sourceUrl: string | null;
   }>;
 }
@@ -1091,6 +1102,31 @@ export type HundredXVerdict =
   | 'RADAR_DINI_100X'
   | 'TERLAMBAT_ATAU_BESAR';
 
+export type MultiDayTrendStatus =
+  | 'TREN_PANJANG_TERKONFIRMASI'
+  | 'UJI_KONSISTENSI'
+  | 'DETEKSI_AWAL'
+  | 'GAGAL_FOMO_SESAAT';
+
+export interface MultiDayPersistenceMetrics {
+  status: MultiDayTrendStatus;
+  statusLabel: string;
+  shortTag: string;
+  trackedTradingDays: number;
+  firstSignalDate: string | null;
+  firstSignalPrice: number | null;
+  gainSinceFirstSignalPct: number | null;
+  peakSinceFirstSignal: number | null;
+  drawdownFromPeakPct: number | null;
+  baseFloorPrice: number | null;
+  heldAboveBase: boolean;
+  higherLowsConfirmed: boolean;
+  daysAboveEma20Last15: number;
+  upDownVolRatioSinceSignal: number | null;
+  peakDrawdownStop: number | null;
+  verdictDetail: string;
+}
+
 export interface HundredXCandidate {
   symbol: string;
   name: string;
@@ -1125,6 +1161,14 @@ export interface HundredXCandidate {
   conglomerateOrInvestor: string | null;
   txValueText: string | null;
   txToMarketCapPct: number | null;
+  /** Scientific 5-Super-Bagger DNA (MGLV/UDNG/CBRE/TRUK/PGUN) */
+  dnaScientificPassed: boolean;
+  dnaScientificTags: string[];
+  hasKbliOrSectorPivot: boolean;
+  probes60dCount: number;
+  isSupplyInelasticBase: boolean;
+  /** Deterministic Multi-Day Persistence Tracker (Anti-FOMO Verification) */
+  multiDayTracking: MultiDayPersistenceMetrics;
   discoverySources: string[];
   internalChecks: ConfluenceCheck[];
   externalChecks: ConfluenceCheck[];
@@ -1147,6 +1191,10 @@ export interface HundredXRadarResponse {
     earlyRadarCount: number;
     microCapUnder2TCount: number;
     tightFloatCount: number;
+    dnaScientificCount: number;
+    confirmedLongTrendCount: number;
+    consistencyTestCount: number;
+    fomoFailedCount: number;
   };
   candidates: HundredXCandidate[];
 }

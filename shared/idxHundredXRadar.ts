@@ -5,6 +5,8 @@ import type {
   HundredXCandidate,
   HundredXRadarResponse,
   HundredXVerdict,
+  MultiDayPersistenceMetrics,
+  MultiDayTrendStatus,
   StealthBaseRadarResponse,
 } from './idxTypes.ts';
 import { IDX_SYMBOL_MAP } from './idxUniverse.ts';
@@ -25,11 +27,11 @@ const STOPWORDS = new Set([
   'HMET', 'PMTH', 'BANK', 'IPO', 'ARA', 'ARB', 'UMA', 'EBT', 'PLTS', 'PLTP', 'NIKEL', 'EMAS',
 ]);
 
-// Dedicated external discovery queries hunting early 100x multi-bagger catalysts (backdoor, inbreng, conglomerate takeover, super-cycle sectors)
+// Dedicated external discovery queries hunting early 100x multi-bagger catalysts (backdoor, KBLI pivot, inbreng, conglomerate takeover, super-cycle sectors)
 const HUNDRED_X_EXTERNAL_QUERIES = [
-  '("backdoor listing" OR "pengendali baru" OR "inbreng" OR "injeksi aset") saham Tbk BEI when:30d',
-  '("caplok" OR "akuisisi" OR "CSPA") ("tambang" OR "nikel" OR "emas" OR "geothermal" OR "data center" OR "pelabuhan" OR "kawasan industri") saham BEI when:30d',
-  '("rights issue" OR "PMHMETD" OR "PMTHMETD") ("akuisisi" OR "inbreng" OR "tambang" OR "ekspansi" OR "konglomerat") saham BEI when:30d',
+  '("backdoor listing" OR "pengendali baru" OR "inbreng" OR "injeksi aset" OR "ubah KBLI" OR "perubahan KBLI" OR "transformasi bisnis") saham Tbk BEI when:30d',
+  '("caplok" OR "akuisisi" OR "CSPA" OR "tender offer sukarela") ("tambang" OR "nikel" OR "emas" OR "geothermal" OR "data center" OR "AI" OR "offshore" OR "kapal" OR "pelabuhan" OR "kawasan industri") saham BEI when:30d',
+  '("rights issue" OR "PMHMETD" OR "PMTHMETD") ("akuisisi" OR "inbreng" OR "tambang" OR "ekspansi" OR "konglomerat" OR "KBLI") saham BEI when:30d',
 ];
 
 const TIER1_BACKERS: Array<{ pattern: RegExp; label: string }> = [
@@ -107,6 +109,8 @@ interface DeepMarketData {
   netMarginPct: number | null;
   cashBillionIdr: number | null;
   debtBillionIdr: number | null;
+  probes60dCount: number;
+  multiDayTracking: MultiDayPersistenceMetrics;
 }
 
 function decodeXml(text: string): string {
@@ -201,6 +205,248 @@ function computeEma(values: number[], period: number): number {
     ema = values[i] * k + ema * (1 - k);
   }
   return ema;
+}
+
+function computeEmaSeries(values: number[], period: number): number[] {
+  if (values.length === 0) return [];
+  const k = 2 / (period + 1);
+  const out: number[] = [values[0]];
+  let ema = values[0];
+  for (let i = 1; i < values.length; i++) {
+    ema = values[i] * k + ema * (1 - k);
+    out.push(ema);
+  }
+  return out;
+}
+
+function medianPositive(nums: number[]): number {
+  const pos = nums.filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  if (pos.length === 0) return 1;
+  return pos[Math.floor(pos.length / 2)];
+}
+
+/**
+ * Deterministic Multi-Day Persistence & Anti-FOMO Engine (reconstructed directly from 1Y daily OHLCV).
+ * Never loses state across Vercel serverless cold starts and distinguishes genuine multi-week markup
+ * (MGLV/CBRE/TRUK/PGUN DNA) from 1-3 day FOMO pump-and-dumps.
+ */
+function analyzeMultiDayPersistence(
+  bars: Array<{ date: string; o: number; h: number; l: number; c: number; v: number }>
+): { probes60dCount: number; multiDayTracking: MultiDayPersistenceMetrics } {
+  const n = bars.length;
+  const closes = bars.map((b) => b.c);
+  const ema10Series = computeEmaSeries(closes, 10);
+  const ema20Series = computeEmaSeries(closes, 20);
+  const last = bars[n - 1];
+  const lastEma10 = ema10Series[n - 1] ?? last.c;
+  const lastEma20 = ema20Series[n - 1] ?? last.c;
+
+  // 1. Count discrete Stealth Probes in last 60 sessions (green/flat bar with Vol >= 3x rolling 20d median)
+  const probeStart = Math.max(20, n - 60);
+  let probes60dCount = 0;
+  const probeIndices: number[] = [];
+  for (let i = probeStart; i < n; i++) {
+    const medVol = medianPositive(bars.slice(i - 20, i).map((b) => b.v));
+    const b = bars[i];
+    if (b.v >= medVol * 3 && b.c >= b.o * 0.995) {
+      probes60dCount++;
+      probeIndices.push(i);
+    }
+  }
+
+  // 2. Find the start of the CURRENT active breakout wave (last 45 trading days; extend to 65d only if unbroken)
+  const recentScanStart = Math.max(20, n - 45);
+  const extendedScanStart = Math.max(20, n - 65);
+  const ignitionIndices: number[] = [];
+  for (let i = extendedScanStart; i < n; i++) {
+    const b = bars[i];
+    const prev = bars[i - 1];
+    const medVol = medianPositive(bars.slice(i - 20, i).map((x) => x.v));
+    const prior15High = Math.max(...bars.slice(i - 15, i).map((x) => x.h));
+    const rng = Math.max(0.01, b.h - b.l);
+    const clv = (b.c - b.l) / rng;
+    const dayPct = prev.c > 0 ? ((b.c - prev.c) / prev.c) * 100 : 0;
+    if (
+      b.v >= medVol * 2.2 &&
+      b.c >= b.o &&
+      (b.c >= prior15High * 0.99 || (dayPct >= 3.5 && clv >= 0.6))
+    ) {
+      ignitionIndices.push(i);
+    }
+  }
+
+  let firstSignalIdx = -1;
+  if (ignitionIndices.length > 0) {
+    // Prefer earliest unbroken ignition wave; if an earlier wave broke down (< 0.93x entry), anchor to the latest wave in last 45d
+    for (const idx of ignitionIndices) {
+      const entryClose = bars[idx].c;
+      const brokeDownLater = bars.slice(idx + 1).some((x) => x.c < entryClose * 0.92);
+      if (!brokeDownLater) {
+        firstSignalIdx = idx;
+        break;
+      }
+    }
+    if (firstSignalIdx < 0) {
+      const recentOnes = ignitionIndices.filter((idx) => idx >= recentScanStart);
+      if (recentOnes.length > 0) {
+        firstSignalIdx = recentOnes[recentOnes.length - 1];
+      }
+    }
+  }
+
+  // Fallback to recent stealth probe day (within last 35 sessions) if still accumulating quietly before breakout
+  if (firstSignalIdx < 0) {
+    const recentProbes = probeIndices.filter((idx) => idx >= Math.max(20, n - 35));
+    if (recentProbes.length >= 2) {
+      firstSignalIdx = recentProbes[0];
+    }
+  }
+
+  // Count how many of the last 15 sessions closed >= EMA20 Daily
+  let daysAboveEma20Last15 = 0;
+  const tailStart = Math.max(0, n - 15);
+  for (let i = tailStart; i < n; i++) {
+    if (bars[i].c >= (ema20Series[i] ?? 0)) daysAboveEma20Last15++;
+  }
+
+  if (firstSignalIdx < 0) {
+    return {
+      probes60dCount,
+      multiDayTracking: {
+        status: 'DETEKSI_AWAL',
+        statusLabel: 'Base Pra-Breakout (Pantau Multi-Hari)',
+        shortTag: 'H+0 · BASE PRA-BREAKOUT',
+        trackedTradingDays: 0,
+        firstSignalDate: null,
+        firstSignalPrice: null,
+        gainSinceFirstSignalPct: null,
+        peakSinceFirstSignal: null,
+        drawdownFromPeakPct: null,
+        baseFloorPrice: Math.round(Math.min(...bars.slice(-20).map((b) => b.l))),
+        heldAboveBase: true,
+        higherLowsConfirmed: false,
+        daysAboveEma20Last15,
+        upDownVolRatioSinceSignal: null,
+        peakDrawdownStop: null,
+        verdictDetail:
+          'Belum terjadi breakout volume perdana — masih di fase pantau base awal. Tunggu ledakan volume & uji bertahan minimal 5 hari bursa.',
+      },
+    };
+  }
+
+  const firstBar = bars[firstSignalIdx];
+  const trackedTradingDays = n - firstSignalIdx;
+  const firstSignalDate = firstBar.date;
+  const firstSignalPrice = Math.round(firstBar.c);
+  const baseFloorPrice = Math.round(
+    Math.min(...bars.slice(Math.max(0, firstSignalIdx - 15), firstSignalIdx + 1).map((b) => b.l))
+  );
+
+  const postBars = bars.slice(firstSignalIdx);
+  const peakSinceFirstSignal = Math.round(Math.max(...postBars.map((b) => b.h)));
+  const gainSinceFirstSignalPct =
+    firstSignalPrice > 0
+      ? Number((((last.c - firstSignalPrice) / firstSignalPrice) * 100).toFixed(1))
+      : 0;
+  const peakGainPct =
+    firstSignalPrice > 0 ? ((peakSinceFirstSignal - firstSignalPrice) / firstSignalPrice) * 100 : 0;
+  const drawdownFromPeakPct =
+    peakSinceFirstSignal > 0
+      ? Number((((last.c - peakSinceFirstSignal) / peakSinceFirstSignal) * 100).toFixed(1))
+      : 0;
+  const retraceOfPopPct =
+    peakSinceFirstSignal > firstSignalPrice
+      ? ((peakSinceFirstSignal - last.c) / (peakSinceFirstSignal - firstSignalPrice)) * 100
+      : 0;
+
+  let upVol = 0;
+  let downVol = 0;
+  for (let i = firstSignalIdx; i < n; i++) {
+    const prevC = i > 0 ? bars[i - 1].c : bars[i].o;
+    if (bars[i].c >= prevC) upVol += bars[i].v;
+    else downVol += bars[i].v;
+  }
+  const upDownVolRatioSinceSignal = Number((upVol / Math.max(1, downVol)).toFixed(2));
+
+  const heldAboveBase = last.c >= baseFloorPrice && last.c >= firstSignalPrice * 0.96;
+  let higherLowsConfirmed = false;
+  if (postBars.length >= 6) {
+    const mid = Math.floor(postBars.length / 2);
+    const lowHalf1 = Math.min(...postBars.slice(0, mid).map((b) => b.l));
+    const lowHalf2 = Math.min(...postBars.slice(mid).map((b) => b.l));
+    higherLowsConfirmed = lowHalf2 >= lowHalf1 * 0.985;
+  }
+  const peakDrawdownStop = Math.round(peakSinceFirstSignal * 0.78); // -22% anti-bagholding stop from peak
+
+  const isFailedFomo =
+    trackedTradingDays >= 2 &&
+    (!heldAboveBase ||
+      (peakGainPct >= 14 && retraceOfPopPct >= 60) ||
+      (drawdownFromPeakPct <= -22 && last.c < lastEma20) ||
+      (trackedTradingDays >= 4 && upDownVolRatioSinceSignal < 0.72 && last.c < lastEma10));
+
+  const isConfirmedLongTrend =
+    !isFailedFomo &&
+    trackedTradingDays >= 12 &&
+    heldAboveBase &&
+    gainSinceFirstSignalPct >= 10 &&
+    last.c >= lastEma20 &&
+    higherLowsConfirmed &&
+    drawdownFromPeakPct > -18 &&
+    upDownVolRatioSinceSignal >= 0.92 &&
+    daysAboveEma20Last15 >= 9;
+
+  const isConsistencyTest =
+    !isFailedFomo &&
+    !isConfirmedLongTrend &&
+    trackedTradingDays >= 5 &&
+    heldAboveBase &&
+    last.c >= lastEma10 * 0.97 &&
+    drawdownFromPeakPct > -18;
+
+  let status: MultiDayTrendStatus = 'DETEKSI_AWAL';
+  let statusLabel = `Deteksi Awal (H+${trackedTradingDays} · Uji FOMO)`;
+  let shortTag = `H+${trackedTradingDays} · DETEKSI AWAL`;
+  let verdictDetail = `Baru H+${trackedTradingDays} sejak sinyal awal ${firstSignalDate} (Rp ${firstSignalPrice.toLocaleString('id-ID')}). Masih terlalu dini memastikan tren panjang — pantau 5–12 hari apakah bertahan di atas lantai Rp ${baseFloorPrice.toLocaleString('id-ID')}.`;
+
+  if (isFailedFomo) {
+    status = 'GAGAL_FOMO_SESAAT';
+    statusLabel = `Rawan FOMO / Gagal Bertahan (H+${trackedTradingDays})`;
+    shortTag = `H+${trackedTradingDays} · GAGAL FOMO ✕`;
+    verdictDetail = `Sempat menyentuh puncak Rp ${peakSinceFirstSignal.toLocaleString('id-ID')}, tetapi koreksi ${drawdownFromPeakPct}% / gagal bertahan di atas base awal Rp ${firstSignalPrice.toLocaleString('id-ID')} (Vol Hijau/Merah ${upDownVolRatioSinceSignal}x). Indikasi kuat lonjakan FOMO sesaat — hindari kejar.`;
+  } else if (isConfirmedLongTrend) {
+    status = 'TREN_PANJANG_TERKONFIRMASI';
+    statusLabel = `Tren Panjang Terkonfirmasi (H+${trackedTradingDays} ★)`;
+    shortTag = `H+${trackedTradingDays} · TREN PANJANG ★`;
+    verdictDetail = `Lolos uji multi-minggu (H+${trackedTradingDays} sejak ${firstSignalDate}, +${gainSinceFirstSignalPct}%): Higher Low terjaga, ${daysAboveEma20Last15}/15 sesi di atas EMA20, rasio Vol beli/jual ${upDownVolRatioSinceSignal}x. Valid bukan FOMO sesaat; kawal dengan Stop Puncak -22% (Rp ${peakDrawdownStop.toLocaleString('id-ID')}).`;
+  } else if (isConsistencyTest) {
+    status = 'UJI_KONSISTENSI';
+    statusLabel = `Uji Konsistensi Multi-Hari (H+${trackedTradingDays} ✓)`;
+    shortTag = `H+${trackedTradingDays} · UJI KONSISTENSI ✓`;
+    verdictDetail = `Sudah bertahan ${trackedTradingDays} hari bursa sejak ${firstSignalDate} (${gainSinceFirstSignalPct >= 0 ? '+' : ''}${gainSinceFirstSignalPct}%), harga masih terjaga di atas base & EMA10 (Vol beli/jual ${upDownVolRatioSinceSignal}x). Terus pantau hingga H+12 untuk konfirmasi tren panjang penuh.`;
+  }
+
+  return {
+    probes60dCount,
+    multiDayTracking: {
+      status,
+      statusLabel,
+      shortTag,
+      trackedTradingDays,
+      firstSignalDate,
+      firstSignalPrice,
+      gainSinceFirstSignalPct,
+      peakSinceFirstSignal,
+      drawdownFromPeakPct,
+      baseFloorPrice,
+      heldAboveBase,
+      higherLowsConfirmed,
+      daysAboveEma20Last15,
+      upDownVolRatioSinceSignal,
+      peakDrawdownStop,
+      verdictDetail,
+    },
+  };
 }
 
 async function fetchDeepMarketData(
@@ -387,6 +633,8 @@ async function fetchDeepMarketData(
       }
     }
 
+    const { probes60dCount, multiDayTracking } = analyzeMultiDayPersistence(bars);
+
     return {
       longName: r?.meta?.longName ?? r?.meta?.shortName ?? null,
       sector,
@@ -412,6 +660,8 @@ async function fetchDeepMarketData(
       netMarginPct,
       cashBillionIdr,
       debtBillionIdr,
+      probes60dCount,
+      multiDayTracking,
     };
   } catch {
     return null;
@@ -617,11 +867,66 @@ function evaluateHundredXCandidate(
       : `Sektor reguler (${sector}) — butuh injeksi aset lintas-sektor agar terjadi re-rating ekstrem`,
   });
 
+  const hasKbliOrSectorPivot =
+    /ubah\s+kbli|perubahan\s+kbli|tambah\s+kbli|ekspansi\s+kbli|pivot\s+(?:bisnis|usaha)|transformasi\s+bisnis|lini\s+usaha\s+baru|backdoor\s+listing|banting\s+setir|tender\s+offer\s+sukarela/i.test(
+      combinedText
+    );
+  const isUltraMicroShell = mcapT !== null && mcapT <= 0.5;
+  const isSupplySqueezePgun =
+    mcapT !== null && mcapT <= 2.5 && market.insiderPct !== null && market.insiderPct >= 85;
+  const isSupplyInelasticBase =
+    (isUltraMicroShell && (market.insiderPct === null || market.insiderPct >= 50)) ||
+    isSupplySqueezePgun ||
+    (mcapT !== null && mcapT <= 1.5 && market.insiderPct !== null && market.insiderPct >= 65);
+  const hasStealthProbeCluster = market.probes60dCount >= 3;
+
+  const dnaScientificTags: string[] = [];
+  if (isUltraMicroShell) dnaScientificTags.push('MCap <=500M');
+  else if (isSupplySqueezePgun) dnaScientificTags.push('Float Super Ketat <15%');
+  else if (isSupplyInelasticBase) dnaScientificTags.push('Suplai Inelastis');
+  if (hasKbliOrSectorPivot) dnaScientificTags.push('Pivot KBLI/Backdoor');
+  if (hasStealthProbeCluster) dnaScientificTags.push(`Probe ${market.probes60dCount}x/60H`);
+  if (seed.txToMarketCapPct !== null && seed.txToMarketCapPct >= 25) {
+    dnaScientificTags.push(`Transaksi ${seed.txToMarketCapPct}% MCap`);
+  }
+  const dnaScientificPassed =
+    !isSub50Fca &&
+    !seed.isGoPrivate &&
+    !seed.useOfProceedsNegative &&
+    (isSupplyInelasticBase || hasKbliOrSectorPivot) &&
+    (hasStrongExternalCatalyst || hasStealthProbeCluster || hasKbliOrSectorPivot) &&
+    market.multiDayTracking.status !== 'GAGAL_FOMO_SESAAT';
+
+  // Bonus / penalty from Scientific 5-Super-Bagger DNA & Multi-Day Anti-FOMO Verification
+  if (hasKbliOrSectorPivot) externalScore += 8;
+  if (isUltraMicroShell) internalScore += 4;
+  if (hasStealthProbeCluster) internalScore += 4;
+  if (market.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI') internalScore += 6;
+  else if (market.multiDayTracking.status === 'UJI_KONSISTENSI') internalScore += 3;
+  else if (market.multiDayTracking.status === 'GAGAL_FOMO_SESAAT') internalScore -= 16;
+
+  internalChecks.push({
+    label: 'DNA Inelastisitas Suplai & Uji Multi-Hari Anti-FOMO',
+    passed:
+      market.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI' ||
+      market.multiDayTracking.status === 'UJI_KONSISTENSI' ||
+      (isSupplyInelasticBase && hasStealthProbeCluster && market.multiDayTracking.status !== 'GAGAL_FOMO_SESAAT'),
+    detail: `${market.multiDayTracking.statusLabel} · Probe 60H: ${market.probes60dCount}×${dnaScientificTags.length > 0 ? ` · DNA: ${dnaScientificTags.join(', ')}` : ''}`,
+  });
+
+  if (hasKbliOrSectorPivot) {
+    externalChecks.push({
+      label: 'Diskontinuitas Valuasi: Ubah KBLI / Pivot Sektor / Backdoor',
+      passed: true,
+      detail: 'Terdeteksi sinyal perubahan KBLI / transformasi bisnis / pivot sektor (pola MGLV/CBRE/TRUK)',
+    });
+  }
+
   const clampedInternal = Math.max(0, Math.min(55, Math.round(internalScore)));
   const clampedExternal = Math.max(0, Math.min(45, Math.round(externalScore)));
   const score100x = Math.max(5, Math.min(98, clampedInternal + clampedExternal));
 
-  // Verdict classification (strict anti-trap)
+  // Verdict classification (strict anti-trap + anti-FOMO protection)
   const disqualified =
     isSub50Fca ||
     seed.isGoPrivate ||
@@ -634,31 +939,40 @@ function evaluateHundredXCandidate(
 
   if (
     !disqualified &&
+    market.multiDayTracking.status !== 'GAGAL_FOMO_SESAAT' &&
     score100x >= 68 &&
-    hasStrongExternalCatalyst &&
+    (hasStrongExternalCatalyst || hasKbliOrSectorPivot) &&
     (mcapT === null || mcapT <= 11)
   ) {
     verdict = 'KANDIDAT_EMAS_100X';
-    verdictLabel = 'Kandidat Emas 100x (Masuk Alert [3C])';
+    verdictLabel =
+      market.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI'
+        ? 'Kandidat Emas 100x · Tren Panjang Terkonfirmasi'
+        : 'Kandidat Emas 100x (Masuk Alert [3C])';
   } else if (
     !disqualified &&
     score100x >= 54 &&
     (mcapT === null || mcapT <= 12) &&
-    (hasStrongExternalCatalyst || seed.stealthWeeksInZone >= 2)
+    (hasStrongExternalCatalyst || hasKbliOrSectorPivot || seed.stealthWeeksInZone >= 2 || hasStealthProbeCluster)
   ) {
     verdict = 'RADAR_DINI_100X';
-    verdictLabel = 'Radar Dini 100x (Pantau Akumulasi)';
+    verdictLabel =
+      market.multiDayTracking.status === 'GAGAL_FOMO_SESAAT'
+        ? 'Radar Dini · WASPADA FOMO Sesaat'
+        : 'Radar Dini 100x (Pantau Multi-Hari)';
   }
 
   const internalSummaryParts: string[] = [];
   if (mcapT !== null) internalSummaryParts.push(`MCap Rp ${mcapT}T`);
   if (market.insiderPct !== null) internalSummaryParts.push(`Insider ${market.insiderPct}%`);
+  if (market.probes60dCount >= 2) internalSummaryParts.push(`Probe ${market.probes60dCount}×/60H`);
   if (market.revenueGrowthPct !== null) {
     internalSummaryParts.push(`Rev ${market.revenueGrowthPct >= 0 ? '+' : ''}${market.revenueGrowthPct}%`);
   }
   if (market.pbvRatio !== null) internalSummaryParts.push(`PBV ${market.pbvRatio}x`);
 
   const externalSummaryParts: string[] = [];
+  if (hasKbliOrSectorPivot) externalSummaryParts.push('Pivot KBLI/Backdoor');
   if (conglomerateOrInvestor) externalSummaryParts.push(conglomerateOrInvestor);
   if (seed.txValueText && seed.txToMarketCapPct !== null) {
     externalSummaryParts.push(`${seed.txValueText} (${seed.txToMarketCapPct}% MCap)`);
@@ -666,24 +980,29 @@ function evaluateHundredXCandidate(
   if (themeSector) externalSummaryParts.push(themeSector);
 
   const sharpThesis =
-    verdict === 'KANDIDAT_EMAS_100X'
-      ? `Konvergensi langka dalam+luar: ${internalSummaryParts.slice(0, 3).join(', ')} bertemu katalis ${externalSummaryParts.slice(0, 2).join(' + ') || 'ekspansi besar'}.`
-      : verdict === 'RADAR_DINI_100X'
-        ? `Benih awal terdeteksi (${internalSummaryParts.slice(0, 2).join(', ')}); butuh konfirmasi breakout mingguan di atas EMA20W Rp ${market.weeklyEma20.toLocaleString('id-ID')} dan kejelasan eksekusi korporasi.`
-        : isSub50Fca
-          ? 'Ditolak otomatis karena harga < Rp 50 (zona FCA/pemantauan khusus).'
-          : isTooLate
-            ? `Sudah melesat +${market.gainFrom52wLowPct}% dari dasar 52W — fase kesempatan dini sudah lewat.`
-            : isTooHeavyFor100x
-              ? `Kapitalisasi Rp ${mcapT}T terlalu besar untuk potensi puluhan-ratusan kali lipat.`
-              : 'Belum memenuhi konvergensi ketat sinyal internal & eksternal.';
+    market.multiDayTracking.status === 'GAGAL_FOMO_SESAAT'
+      ? `Peringatan Anti-FOMO: ${market.multiDayTracking.verdictDetail}`
+      : verdict === 'KANDIDAT_EMAS_100X'
+        ? `Konvergensi langka dalam+luar (${market.multiDayTracking.shortTag}): ${internalSummaryParts.slice(0, 3).join(', ')} bertemu katalis ${externalSummaryParts.slice(0, 2).join(' + ') || 'ekspansi besar'}.`
+        : verdict === 'RADAR_DINI_100X'
+          ? `Benih awal terdeteksi (${market.multiDayTracking.shortTag} · ${internalSummaryParts.slice(0, 2).join(', ')}); pantau bertahan multi-hari di atas EMA20W Rp ${market.weeklyEma20.toLocaleString('id-ID')} untuk validasi bukan FOMO.`
+          : isSub50Fca
+            ? 'Ditolak otomatis karena harga < Rp 50 (zona FCA/pemantauan khusus).'
+            : isTooLate
+              ? `Sudah melesat +${market.gainFrom52wLowPct}% dari dasar 52W — fase kesempatan dini sudah lewat.`
+              : isTooHeavyFor100x
+                ? `Kapitalisasi Rp ${mcapT}T terlalu besar untuk potensi puluhan-ratusan kali lipat.`
+                : 'Belum memenuhi konvergensi ketat sinyal internal & eksternal.';
 
+  const peakStopPart = market.multiDayTracking.peakDrawdownStop
+    ? ` & Stop Puncak -22% (Rp ${market.multiDayTracking.peakDrawdownStop.toLocaleString('id-ID')})`
+    : '';
   const riskNote =
     seed.headlines.some((h) => /rights\s+issue|pmhmetd|pmthmetd/i.test(h))
-      ? 'Waspadai risiko dilusi Rights Issue/PMHMETD — cek harga tebus & rasio sebelum cicil; pakai porsi Barbell maks 5% per saham.'
+      ? `Waspadai risiko dilusi Rights Issue/PMHMETD — cek harga tebus & rasio sebelum cicil; pakai porsi kecil 1–5% + Trail EMA20W Rp ${market.weeklyEma20.toLocaleString('id-ID')}${peakStopPart}.`
       : market.avgValue20Idr < 1_000_000_000
-        ? `Likuiditas masih tipis (Rp ${(market.avgValue20Idr / 1e9).toFixed(2)} M/hari) — masuk bertahap porsi kecil & disiplin Trailing EMA20W Rp ${market.weeklyEma20.toLocaleString('id-ID')}.`
-        : `Kawal antar-jilid memakai Trailing Stop EMA20 Mingguan Rp ${market.weeklyEma20.toLocaleString('id-ID')} & porsi Barbell maks 5% per emiten.`;
+        ? `Likuiditas masih tipis (Rp ${(market.avgValue20Idr / 1e9).toFixed(2)} M/hari) — masuk bertahap porsi 1–3% & disiplin Trailing EMA20W Rp ${market.weeklyEma20.toLocaleString('id-ID')}${peakStopPart}.`
+        : `Kawal antar-jilid memakai Trailing Stop EMA20 Mingguan Rp ${market.weeklyEma20.toLocaleString('id-ID')}${peakStopPart} & porsi Barbell maks 5% per emiten.`;
 
   return {
     symbol: seed.symbol,
@@ -719,6 +1038,12 @@ function evaluateHundredXCandidate(
     conglomerateOrInvestor,
     txValueText: seed.txValueText,
     txToMarketCapPct: seed.txToMarketCapPct,
+    dnaScientificPassed,
+    dnaScientificTags,
+    hasKbliOrSectorPivot,
+    probes60dCount: market.probes60dCount,
+    isSupplyInelasticBase,
+    multiDayTracking: market.multiDayTracking,
     discoverySources: Array.from(seed.discoverySources),
     internalChecks,
     externalChecks,
@@ -831,6 +1156,7 @@ export async function scanHundredXRadar(options?: {
 
     // Source 1: Keterbukaan Informasi Penggerek Harga (Internal+External Quant)
     for (const d of options?.disclosureData?.items ?? []) {
+      if (d.verdict === 'BAHAYA_KORPORASI') continue;
       if (d.verdict === 'DISARING_RENDAH' && (d.txToMarketCapPct ?? 0) < 20) continue;
       const s = upsertSeed(d.symbol);
       s.discoverySources.add('Keterbukaan BEI');
@@ -941,7 +1267,7 @@ export async function scanHundredXRadar(options?: {
       cached: false,
       stale: false,
       provider:
-        'Fusi 4 Radar (Keterbukaan BEI + Akuisisi/PANI + Stealth Base Pra-Berita + Audit Laporan Yahoo Finance)',
+        'Fusi 4 Radar + DNA Ilmiah 100x (KBLI/Float/Probe) + Pelacak Multi-Hari Anti-FOMO',
       summary: {
         totalEvaluated: candidates.length,
         goldenCandidatesCount: candidates.filter((c) => c.verdict === 'KANDIDAT_EMAS_100X').length,
@@ -951,6 +1277,16 @@ export async function scanHundredXRadar(options?: {
         ).length,
         tightFloatCount: candidates.filter(
           (c) => c.insiderPct !== null && c.insiderPct >= 60
+        ).length,
+        dnaScientificCount: candidates.filter((c) => c.dnaScientificPassed).length,
+        confirmedLongTrendCount: candidates.filter(
+          (c) => c.multiDayTracking.status === 'TREN_PANJANG_TERKONFIRMASI'
+        ).length,
+        consistencyTestCount: candidates.filter(
+          (c) => c.multiDayTracking.status === 'UJI_KONSISTENSI'
+        ).length,
+        fomoFailedCount: candidates.filter(
+          (c) => c.multiDayTracking.status === 'GAGAL_FOMO_SESAAT'
         ).length,
       },
       candidates,
@@ -977,6 +1313,10 @@ export async function scanHundredXRadar(options?: {
         earlyRadarCount: 0,
         microCapUnder2TCount: 0,
         tightFloatCount: 0,
+        dnaScientificCount: 0,
+        confirmedLongTrendCount: 0,
+        consistencyTestCount: 0,
+        fomoFailedCount: 0,
       },
       candidates: [],
     };

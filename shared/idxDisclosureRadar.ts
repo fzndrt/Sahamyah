@@ -56,8 +56,9 @@ const DISCLOSURE_GOOGLE_QUERIES = [
   '("PMTHMETD" OR "private placement" OR "tanpa hak memesan efek" OR "investor strategis") ("harga pelaksanaan" OR "RUPSLB" OR "ekuitas" OR "miliar" OR "triliun") saham BEI when:7d',
   '("stock split" OR "saham bonus" OR "dividen interim" OR "dividen jumbo" OR "borong saham" OR "spin-off" OR "masuk indeks MSCI" OR "masuk indeks FTSE") saham Tbk BEI when:7d',
   '("reverse stock" OR "delisting" OR "PKPU" OR "pailit" OR "suspensi" OR "gagal bayar") saham Tbk BEI when:7d',
-  '("tender offer" OR "penawaran tender wajib" OR "buyback") ("Rp" OR "per saham" OR "miliar" OR "triliun") saham BEI when:10d',
-  'site:emitennews.com ("kontrak" OR "buyback" OR "tender offer" OR "rights issue" OR "PMHMETD" OR "PMTHMETD" OR "private placement" OR "stock split" OR "borong saham" OR "akuisisi" OR "suspensi") when:7d',
+  '("tender offer" OR "penawaran tender wajib" OR "tender offer sukarela" OR "buyback") ("Rp" OR "per saham" OR "miliar" OR "triliun") saham BEI when:10d',
+  '("ubah KBLI" OR "perubahan KBLI" OR "tambah KBLI" OR "transformasi bisnis" OR "lini usaha baru" OR "backdoor listing") saham Tbk BEI when:14d',
+  'site:emitennews.com ("kontrak" OR "buyback" OR "tender offer" OR "rights issue" OR "PMHMETD" OR "PMTHMETD" OR "private placement" OR "stock split" OR "borong saham" OR "akuisisi" OR "KBLI" OR "suspensi") when:7d',
 ];
 
 const COUNTERPARTY_RULES: Array<{ pattern: RegExp; label: string }> = [
@@ -283,6 +284,13 @@ function classifyDisclosureCategory(text: string): {
       category: 'AKUISISI_INVESTOR_STRATEGIS',
       label: 'Pengendali / Direksi Borong Saham',
       baseWeight: 43,
+    };
+  }
+  if (/ubah\s+kbli|perubahan\s+kbli|tambah\s+kbli|ekspansi\s+kbli|pivot\s+(?:bisnis|usaha)|transformasi\s+bisnis|lini\s+usaha\s+baru|banting\s+setir|backdoor\s+listing/i.test(text)) {
+    return {
+      category: 'AKUISISI_INVESTOR_STRATEGIS',
+      label: 'Pivot Sektor / Ubah KBLI / Backdoor',
+      baseWeight: 46,
     };
   }
   if (/akuisisi|pengendali\s+baru|caplok|investor\s+(?:baru|strategis)|ambil\s+alih|cspa|keluar\s+(?:dari\s+)?fca|ekuitas\s+positif/i.test(text)) {
