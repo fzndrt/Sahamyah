@@ -2,22 +2,66 @@ name: Pilar IDX Cron Ping (Jam Bursa & BSJP 15:40 WIB)
 
 on:
   schedule:
-    # Senin-Jumat setiap 30 menit jam bursa BEI (09:00 - 16:00 WIB)
-    - cron: '*/30 2-9 * * 1-5'
-    # Jadwal khusus jendela BSJP menjelang penutupan sesi 2 (15:40 WIB = 08:40 UTC)
+    # Senin-Jumat 09:15 WIB (02:15 UTC) — Laporan Lengkap Pagi
+    - cron: '15 2 * * 1-5'
+    # Senin-Jumat setiap 30 menit jam bursa BEI (09:30 - 15:30 WIB) — Mode Intraday Live
+    - cron: '*/30 2-8 * * 1-5'
+    # Senin-Jumat 15:40 WIB (08:40 UTC) — Laporan Lengkap BSJP Sore
     - cron: '40 8 * * 1-5'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Mode scan (full = laporan lengkap, intraday = alert live 5m)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - intraday
 
 jobs:
   ping-vercel-cron:
     runs-on: ubuntu-latest
     steps:
       - name: Panggil endpoint /api/cron/scan di Vercel
+        env:
+          RAW_APP_URL: ${{ secrets.VERCEL_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
+          DISPATCH_MODE: ${{ inputs.mode }}
         run: |
-          if [ -z "${{ secrets.VERCEL_APP_URL }}" ]; then
-            echo "Set secret VERCEL_APP_URL di GitHub Repository Settings terlebih dahulu."
+          if [ -z "$RAW_APP_URL" ]; then
+            echo "ERROR: Set secret VERCEL_APP_URL di GitHub Repository Settings -> Secrets terlebih dahulu."
             exit 1
           fi
-          curl --fail --silent --show-error \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "${{ secrets.VERCEL_APP_URL }}/api/cron/scan"
+
+          APP_URL="${RAW_APP_URL%/}"
+          MODE="intraday"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MODE="${DISPATCH_MODE:-full}"
+          elif [ "$SCHEDULE_EXPR" = "15 2 * * 1-5" ] || [ "$SCHEDULE_EXPR" = "40 8 * * 1-5" ]; then
+            MODE="full"
+          fi
+
+          TARGET_URL="${APP_URL}/api/cron/scan"
+          if [ "$MODE" = "intraday" ]; then
+            TARGET_URL="${TARGET_URL}?mode=intraday"
+          fi
+
+          echo "Memanggil: ${TARGET_URL}"
+          HTTP_CODE=$(curl --silent --show-error --max-time 65 \
+            -o /tmp/cron_response.json -w "%{http_code}" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${TARGET_URL}")
+
+          echo "HTTP Status: ${HTTP_CODE}"
+          if [ -f /tmp/cron_response.json ]; then
+            head -c 600 /tmp/cron_response.json
+            echo ""
+          fi
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "ERROR: Endpoint cron mengembalikan HTTP ${HTTP_CODE}."
+            exit 1
+          fi

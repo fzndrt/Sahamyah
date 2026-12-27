@@ -6,7 +6,10 @@ import { formatWibTime } from '../lib/formatters.ts';
 interface ConfigStatus {
   cronSecretConfigured: boolean;
   telegramConfigured: boolean;
+  telegramBotTokenSet?: boolean;
+  telegramChatIdSet?: boolean;
   discordConfigured: boolean;
+  discordWebhookSet?: boolean;
 }
 
 const VERCEL_JSON_SNIPPET = `{
@@ -25,7 +28,7 @@ const VERCEL_JSON_SNIPPET = `{
     }
   ],
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/api/(.*)", "destination": "/api/index?__path=$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }`;
@@ -33,8 +36,9 @@ const VERCEL_JSON_SNIPPET = `{
 const GITHUB_WORKFLOW_SNIPPET = `name: Pilar IDX Cron Ping (Jam Bursa & BSJP 15:40 WIB)
 on:
   schedule:
-    - cron: '*/30 2-9 * * 1-5' # 09:00-16:00 WIB (Senin-Jumat)
-    - cron: '40 8 * * 1-5'     # Jendela BSJP 15:40 WIB
+    - cron: '15 2 * * 1-5'     # 09:15 WIB Laporan Lengkap Pagi
+    - cron: '*/30 2-8 * * 1-5' # 09:30-15:30 WIB Alert Live (?mode=intraday)
+    - cron: '40 8 * * 1-5'     # 15:40 WIB Laporan Lengkap BSJP Sore
   workflow_dispatch:
 
 jobs:
@@ -42,9 +46,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          curl --fail --silent --show-error \\
+          APP_URL="\${VERCEL_APP_URL%/}"
+          curl --fail --silent --show-error --max-time 65 \\
             -H "Authorization: Bearer \${{ secrets.CRON_SECRET }}" \\
-            "\${{ secrets.VERCEL_APP_URL }}/api/cron/scan"`;
+            "\${APP_URL}/api/cron/scan"`;
 
 export function DeployCronView() {
   const [status, setStatus] = useState<ConfigStatus | null>(null);
@@ -177,10 +182,18 @@ export function DeployCronView() {
                   className={
                     status?.telegramConfigured
                       ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
+                      : status?.telegramBotTokenSet || status?.telegramChatIdSet
+                        ? 'font-semibold text-amber-700 dark:text-amber-400'
+                        : 'text-slate-500 dark:text-slate-400'
                   }
                 >
-                  {status?.telegramConfigured ? 'Terkonfigurasi' : 'Opsional (Belum diset)'}
+                  {status?.telegramConfigured
+                    ? 'Terkonfigurasi (Token & Chat ID siap)'
+                    : status?.telegramBotTokenSet && !status?.telegramChatIdSet
+                      ? 'Kurang TELEGRAM_CHAT_ID'
+                      : !status?.telegramBotTokenSet && status?.telegramChatIdSet
+                        ? 'Kurang TELEGRAM_BOT_TOKEN'
+                        : 'Belum diset di Vercel Env'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -189,10 +202,16 @@ export function DeployCronView() {
                   className={
                     status?.discordConfigured
                       ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
+                      : status?.discordWebhookSet
+                        ? 'font-semibold text-amber-700 dark:text-amber-400'
+                        : 'text-slate-500 dark:text-slate-400'
                   }
                 >
-                  {status?.discordConfigured ? 'Terkonfigurasi' : 'Opsional (Belum diset)'}
+                  {status?.discordConfigured
+                    ? 'Terkonfigurasi'
+                    : status?.discordWebhookSet
+                      ? 'URL Webhook tidak valid'
+                      : 'Opsional (Belum diset)'}
                 </span>
               </div>
             </div>

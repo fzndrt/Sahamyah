@@ -32,6 +32,64 @@ import {
 export function createApiApp(): express.Express {
   const app = express();
 
+  // Restore original /api/* route path when Vercel rewrites /api/(.*) -> /api/index?__path=$1
+  app.use((req, _res, next) => {
+    const rawUrl = req.url || '/';
+    const qIdx = rawUrl.indexOf('?');
+    const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+    const rawSearch = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
+    const params = new URLSearchParams(rawSearch);
+    const rewrittenPath = params.get('__path');
+    const hadRewriteParam = params.has('__path');
+    if (hadRewriteParam) {
+      params.delete('__path');
+    }
+
+    if (pathname === '/api/index' || pathname === '/api/index/') {
+      const headerOriginal =
+        (typeof req.headers['x-vercel-original-path'] === 'string' &&
+          req.headers['x-vercel-original-path']) ||
+        (typeof req.headers['x-matched-path'] === 'string' &&
+        req.headers['x-matched-path'] !== '/api/index'
+          ? req.headers['x-matched-path']
+          : '') ||
+        (typeof req.headers['x-invoke-path'] === 'string' &&
+        req.headers['x-invoke-path'] !== '/api/index'
+          ? req.headers['x-invoke-path']
+          : '');
+
+      let restoredPath = '';
+      if (rewrittenPath) {
+        const sanitized = rewrittenPath
+          .replace(/^\/+/, '')
+          .replace(/\/{2,}/g, '/');
+        if (sanitized && !sanitized.includes('..') && !/[\r\n\0]/.test(sanitized)) {
+          restoredPath = `/api/${sanitized}`;
+        }
+      } else if (headerOriginal) {
+        const headerPath = headerOriginal.split('?')[0];
+        if (
+          headerPath.startsWith('/api/') &&
+          headerPath !== '/api/index' &&
+          !headerPath.includes('..') &&
+          !/[\r\n\0]/.test(headerPath)
+        ) {
+          restoredPath = headerPath;
+        }
+      }
+
+      if (restoredPath) {
+        const cleanQuery = params.toString();
+        req.url = cleanQuery ? `${restoredPath}?${cleanQuery}` : restoredPath;
+      }
+    } else if (hadRewriteParam) {
+      const cleanQuery = params.toString();
+      req.url = cleanQuery ? `${pathname}?${cleanQuery}` : pathname;
+    }
+
+    next();
+  });
+
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -319,6 +377,13 @@ export function createApiApp(): express.Express {
       const message = err instanceof Error ? err.message : 'Gagal mengirim uji alert';
       res.status(502).json({ ok: false, error: message });
     }
+  });
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      ok: false,
+      error: `Endpoint API tidak ditemukan: ${req.method} ${req.path}`,
+    });
   });
 
   // Global safe error guard so unexpected request errors never crash Express

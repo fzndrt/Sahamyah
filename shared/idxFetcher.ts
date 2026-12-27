@@ -185,21 +185,14 @@ export async function fetchResilientOhlcv(yahooTicker: string): Promise<OhlcvFet
       host: 'query1.finance.yahoo.com',
       range: '6mo',
       failover: false,
-      timeoutMs: 6500,
+      timeoutMs: 4200,
     },
     {
       label: 'Yahoo Finance Q2 (Failover)',
       host: 'query2.finance.yahoo.com',
       range: '6mo',
       failover: true,
-      timeoutMs: 7000,
-    },
-    {
-      label: 'Yahoo Finance Q2-3M (Failover)',
-      host: 'query2.finance.yahoo.com',
-      range: '3mo',
-      failover: true,
-      timeoutMs: 7000,
+      timeoutMs: 4500,
     },
   ];
 
@@ -225,6 +218,11 @@ export async function fetchResilientOhlcv(yahooTicker: string): Promise<OhlcvFet
       };
     } catch (err) {
       lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      // Hard 404 means symbol is delisted/unavailable — skip secondary failover to save serverless budget
+      if (msg.includes('HTTP 404')) {
+        break;
+      }
     }
   }
 
@@ -606,12 +604,20 @@ export function verifyCronAuthorization(headers: Record<string, string | string[
 }
 
 export function getNotificationConfigStatus() {
+  const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const tgChatId = process.env.TELEGRAM_CHAT_ID?.trim() || '';
+  const discordUrl = process.env.DISCORD_WEBHOOK_URL?.trim() || '';
+  const discordValid =
+    discordUrl.startsWith('https://discord.com/api/webhooks/') ||
+    discordUrl.startsWith('https://discordapp.com/api/webhooks/');
+
   return {
     cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
-    telegramConfigured: Boolean(
-      process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim()
-    ),
-    discordConfigured: Boolean(process.env.DISCORD_WEBHOOK_URL?.trim()),
+    telegramConfigured: Boolean(tgToken && tgChatId),
+    telegramBotTokenSet: Boolean(tgToken),
+    telegramChatIdSet: Boolean(tgChatId),
+    discordConfigured: discordValid,
+    discordWebhookSet: Boolean(discordUrl),
   };
 }
 
@@ -1824,6 +1830,36 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isValidTelegramBotToken(token: string): boolean {
+  return /^\d+:[A-Za-z0-9_-]{20,}$/.test(token);
+}
+
+function isAllowedDiscordWebhookUrl(url: string): boolean {
+  return (
+    url.startsWith('https://discord.com/api/webhooks/') ||
+    url.startsWith('https://discordapp.com/api/webhooks/')
+  );
+}
+
+async function withTimeBudget<T>(
+  promise: Promise<T>,
+  budgetMs: number,
+  fallback: T
+): Promise<T> {
+  if (budgetMs <= 0) return fallback;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise.catch(() => fallback),
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function dispatchServerNotifications(text: string): Promise<{
   telegramSent: boolean;
   discordSent: boolean;
@@ -1837,74 +1873,100 @@ export async function dispatchServerNotifications(text: string): Promise<{
   let discordParts = 0;
   const notes: string[] = [];
 
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  const tgChatId = process.env.TELEGRAM_CHAT_ID?.trim();
-  if (tgToken && tgChatId) {
-    const tgChunks = splitNotificationChunks(text, 3850);
-    let sentCount = 0;
-    try {
-      for (let i = 0; i < tgChunks.length; i++) {
-        let ok = false;
-        let lastStatus = 0;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 7500);
-          try {
-            const tgRes = await fetch(
-              `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`,
-              {
-                method: 'POST',
-                signal: controller.signal,
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  chat_id: tgChatId,
-                  text: tgChunks[i],
-                  disable_web_page_preview: true,
-                }),
+  const tgToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const tgChatId = process.env.TELEGRAM_CHAT_ID?.trim() || '';
+  if (tgToken && !tgChatId) {
+    notes.push('TELEGRAM_CHAT_ID belum diisi di Environment Variables Vercel.');
+  } else if (!tgToken && tgChatId) {
+    notes.push('TELEGRAM_BOT_TOKEN belum diisi di Environment Variables Vercel.');
+  } else if (tgToken && tgChatId) {
+    if (!isValidTelegramBotToken(tgToken)) {
+      notes.push('Format TELEGRAM_BOT_TOKEN tidak valid (harus format <angka>:<token> dari @BotFather).');
+    } else {
+      const tgChunks = splitNotificationChunks(text, 3850);
+      let sentCount = 0;
+      try {
+        for (let i = 0; i < tgChunks.length; i++) {
+          let ok = false;
+          let lastStatus = 0;
+          let lastReason = '';
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 6500);
+            try {
+              const tgRes = await fetch(
+                `https://api.telegram.org/bot${tgToken}/sendMessage`,
+                {
+                  method: 'POST',
+                  signal: controller.signal,
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    chat_id: tgChatId,
+                    text: tgChunks[i],
+                    disable_web_page_preview: true,
+                  }),
+                }
+              );
+              lastStatus = tgRes.status;
+              if (tgRes.ok) {
+                ok = true;
+                break;
               }
-            );
-            lastStatus = tgRes.status;
-            if (tgRes.ok) {
-              ok = true;
-              break;
+              try {
+                const errJson = (await tgRes.json()) as { description?: string };
+                if (typeof errJson?.description === 'string' && errJson.description.trim()) {
+                  lastReason = errJson.description.trim().slice(0, 120);
+                }
+              } catch {
+                // Ignore non-JSON error body
+              }
+              // Don't retry permanent client errors (wrong chat_id, bot not started, bad token)
+              if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
+                break;
+              }
+            } finally {
+              clearTimeout(timer);
             }
-          } finally {
-            clearTimeout(timer);
+            if (attempt === 0) await sleepMs(800);
           }
-          if (attempt === 0) await sleepMs(1000);
+          if (ok) {
+            sentCount++;
+          } else {
+            const reasonSuffix = lastReason ? ` — ${lastReason}` : '';
+            notes.push(
+              `Telegram HTTP ${lastStatus || 'TIMEOUT'} (bagian ${i + 1}/${tgChunks.length})${reasonSuffix}`
+            );
+            break;
+          }
+          if (i < tgChunks.length - 1) {
+            await sleepMs(350);
+          }
         }
-        if (ok) {
-          sentCount++;
-        } else {
-          notes.push(`Telegram HTTP ${lastStatus || 'ERR'} (bagian ${i + 1}/${tgChunks.length})`);
-          break;
+        telegramParts = sentCount;
+        telegramSent = sentCount > 0 && sentCount === tgChunks.length;
+        if (telegramSent) {
+          notes.push(
+            tgChunks.length > 1
+              ? `Telegram terkirim utuh (${tgChunks.length} bagian)`
+              : 'Telegram terkirim'
+          );
         }
-        if (i < tgChunks.length - 1) {
-          await sleepMs(450);
-        }
+      } catch {
+        notes.push('Telegram gagal dihubungi (timeout/jaringan).');
       }
-      telegramParts = sentCount;
-      telegramSent = sentCount > 0 && sentCount === tgChunks.length;
-      if (telegramSent) {
-        notes.push(
-          tgChunks.length > 1
-            ? `Telegram terkirim utuh (${tgChunks.length} bagian)`
-            : 'Telegram terkirim'
-        );
-      }
-    } catch {
-      notes.push('Telegram gagal dihubungi');
     }
   }
 
-  const discordUrl = process.env.DISCORD_WEBHOOK_URL?.trim();
-  if (discordUrl && discordUrl.startsWith('https://discord.com/api/webhooks/')) {
+  const discordUrl = process.env.DISCORD_WEBHOOK_URL?.trim() || '';
+  if (discordUrl && !isAllowedDiscordWebhookUrl(discordUrl)) {
+    notes.push('DISCORD_WEBHOOK_URL tidak valid (harus diawali https://discord.com/api/webhooks/).');
+  } else if (discordUrl) {
     const dcChunks = splitNotificationChunks(text, 1850);
     let sentCount = 0;
     try {
       for (let i = 0; i < dcChunks.length; i++) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6500);
+        const timer = setTimeout(() => controller.abort(), 6000);
         try {
           const dcRes = await fetch(discordUrl, {
             method: 'POST',
@@ -1937,11 +1999,11 @@ export async function dispatchServerNotifications(text: string): Promise<{
         );
       }
     } catch {
-      notes.push('Discord gagal dihubungi');
+      notes.push('Discord gagal dihubungi (timeout/jaringan).');
     }
   }
 
-  if (!tgToken && !discordUrl) {
+  if (!tgToken && !tgChatId && !discordUrl) {
     notes.push('Webhook Telegram/Discord belum dikonfigurasi di Environment Variables.');
   }
 
@@ -1950,7 +2012,12 @@ export async function dispatchServerNotifications(text: string): Promise<{
     discordSent,
     telegramParts,
     discordParts,
-    message: notes.length > 0 ? notes.join(' | ') : 'Notifikasi terkirim.',
+    message:
+      notes.length > 0
+        ? notes.join(' | ')
+        : telegramSent || discordSent
+          ? 'Notifikasi terkirim.'
+          : 'Tidak ada notifikasi yang berhasil dikirim.',
   };
 }
 
@@ -1962,37 +2029,93 @@ export async function executeCronScan(
   const forceDaily =
     typeof options === 'boolean' ? options : options.forceDaily ?? mode === 'full';
 
-  // Stagger scans into gentle 2-way waves to prevent Yahoo Finance burst rate-limiting
-  // (7-way Promise.all caused 64s timeouts & dropped Stealth Probe candidates!)
+  // Hard serverless scan budget leaves >=18s runway before Vercel's 60s maxDuration so Telegram/Discord dispatch ALWAYS runs
+  const scanStartedAt = Date.now();
+  const totalScanBudgetMs = mode === 'intraday' ? 34_000 : 42_000;
+  const remainingMs = () => Math.max(0, totalScanBudgetMs - (Date.now() - scanStartedAt));
+
+  const emptyFallbackScan: MarketScanResponse = {
+    scannedAt: new Date().toISOString(),
+    source: 'IDX (.JK) — Batas Waktu Parsial',
+    cached: false,
+    stale: true,
+    failoverUsed: true,
+    providerNotes: 'Sebagian data harian melewati batas waktu serverless; radar katalis & berita tetap dijalankan.',
+    ihsg: null,
+    macroRadar: null,
+    stocks: [],
+    failedSymbols: [],
+    summary: {
+      totalScanned: 0,
+      setupBeliCount: 0,
+      alertKeluarCount: 0,
+      pantauCount: 0,
+      araWatchCount: 0,
+      multiBaggerCount: 0,
+      trapBlockedCount: 0,
+      bsjpPriorityCount: 0,
+      bsjpCandidateCount: 0,
+      buffettBuyCount: 0,
+      buffettWatchCount: 0,
+    },
+  };
+
+  // Wave 1: Core IDX universe + 5m live day-trade (hard-bounded so Yahoo throttling never stalls the whole cron)
+  const wave1Budget = Math.min(mode === 'intraday' ? 14_000 : 18_000, remainingMs());
   const [scan, dayTradeScan] = await Promise.all([
-    scanIdxMarket({ forceRefresh: forceDaily }),
-    scanIntradayDayTrade(true).catch(() => null),
+    withTimeBudget(scanIdxMarket({ forceRefresh: forceDaily }), wave1Budget, emptyFallbackScan),
+    withTimeBudget(scanIntradayDayTrade(true), Math.min(11_000, wave1Budget), null),
   ]);
 
-  const [preSurgeDiscovery, disclosureDiscovery] = await Promise.all([
-    scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily).catch(() => null),
-    scanDisclosureImpactRadar(mode === 'full' && forceDaily).catch(() => null),
-  ]);
-
-  const [ipoDiscovery, acqDiscovery] =
-    mode === 'full'
+  // Wave 2: Pre-surge afternoon + Corporate disclosure catalysts (critical for PACK danger & FLMC early catalysts)
+  const wave2Budget = Math.min(11_000, remainingMs());
+  const [preSurgeDiscovery, disclosureDiscovery] =
+    wave2Budget >= 2500
       ? await Promise.all([
-          discoverAndAnalyzeIpos(forceDaily).catch(() => null),
-          discoverAcquisitionCandidates(forceDaily).catch(() => null),
+          withTimeBudget(scanPreSurgeAfternoonRadar(mode === 'full' && forceDaily), wave2Budget, null),
+          withTimeBudget(scanDisclosureImpactRadar(mode === 'full' && forceDaily), wave2Budget, null),
         ])
       : [null, null];
 
-  const stealthDiscovery = await scanStealthBaseRadar(
-    mode === 'full' && forceDaily,
-    (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
-  ).catch(() => null);
+  // Wave 3: IPO + Acquisition radar (full mode only)
+  const wave3Budget = Math.min(8_000, remainingMs());
+  const [ipoDiscovery, acqDiscovery] =
+    mode === 'full' && wave3Budget >= 2500
+      ? await Promise.all([
+          withTimeBudget(discoverAndAnalyzeIpos(forceDaily), wave3Budget, null),
+          withTimeBudget(discoverAcquisitionCandidates(forceDaily), wave3Budget, null),
+        ])
+      : [null, null];
 
-  const hundredXDiscovery = await scanHundredXRadar({
-    forceRefresh: mode === 'full' && forceDaily,
-    disclosureData: disclosureDiscovery,
-    acquisitionData: acqDiscovery,
-    stealthData: stealthDiscovery,
-  }).catch(() => null);
+  // Wave 4: Stealth Base + Stealth Probe radar
+  const wave4Budget = Math.min(8_500, remainingMs());
+  const stealthDiscovery =
+    wave4Budget >= 2500
+      ? await withTimeBudget(
+          scanStealthBaseRadar(
+            mode === 'full' && forceDaily,
+            (acqDiscovery?.candidates ?? []).map((c) => c.symbol)
+          ),
+          wave4Budget,
+          null
+        )
+      : null;
+
+  // Wave 5: Pemburu 100x DNA + Multi-Day Tracker
+  const wave5Budget = Math.min(6_000, remainingMs());
+  const hundredXDiscovery =
+    wave5Budget >= 2000
+      ? await withTimeBudget(
+          scanHundredXRadar({
+            forceRefresh: mode === 'full' && forceDaily,
+            disclosureData: disclosureDiscovery,
+            acquisitionData: acqDiscovery,
+            stealthData: stealthDiscovery,
+          }),
+          wave5Budget,
+          null
+        )
+      : null;
 
   const buySetups = scan.stocks
     .filter((s) => s.signal === 'SETUP_BELI')
