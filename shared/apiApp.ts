@@ -1,5 +1,6 @@
 import express from 'express';
 import {
+  buildCompactCronResponse,
   dispatchServerNotifications,
   executeCronScan,
   fetchIpoAnalysis,
@@ -360,8 +361,10 @@ export function createApiApp(): express.Express {
     try {
       const mode = req.query.mode === 'intraday' ? 'intraday' : 'full';
       const forceDaily = req.query.forceDaily === '1' || req.query.forceDaily === 'true';
+      const verbose = req.query.verbose === '1' || req.query.verbose === 'true';
       const report = await executeCronScan({ mode, forceDaily });
-      res.json(report);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(verbose ? report : buildCompactCronResponse(report, mode));
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal menjalankan cron scan IDX';
       res.status(502).json({ ok: false, error: message });

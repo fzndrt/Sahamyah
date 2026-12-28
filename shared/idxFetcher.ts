@@ -2593,3 +2593,34 @@ export async function executeCronScan(
     notifications,
   };
 }
+
+export function buildCompactCronResponse(
+  report: CronScanReport,
+  mode: 'full' | 'intraday'
+) {
+  return {
+    ok: report.ok,
+    mode,
+    executedAt: report.executedAt,
+    stale: report.stale,
+    ihsg: report.ihsg
+      ? {
+          lastClose: report.ihsg.lastClose,
+          changePct: report.ihsg.changePct,
+          regime: report.ihsg.regime,
+        }
+      : null,
+    counts: {
+      buySetups: report.buySetups.length,
+      bsjp: report.bsjpCandidates.length,
+      dayTrade: report.dayTradeCandidates.length,
+      preSurge: report.preSurgeRadar?.length ?? 0,
+      disclosures: report.disclosureCatalysts?.length ?? 0,
+      hundredX: report.hundredXRadar?.length ?? 0,
+      stealthBase: report.stealthBaseRadar?.length ?? 0,
+      exitAlerts: report.exitAlerts.length,
+    },
+    notifications: report.notifications,
+  };
+}
+

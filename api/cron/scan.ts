@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { executeCronScan, verifyCronAuthorization } from '../../shared/idxFetcher.ts';
+import {
+  buildCompactCronResponse,
+  executeCronScan,
+  verifyCronAuthorization,
+} from '../../shared/idxFetcher.ts';
 
 export const config = {
   maxDuration: 60,
@@ -32,9 +36,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const forceDaily =
       parsed.searchParams.get('forceDaily') === '1' ||
       parsed.searchParams.get('forceDaily') === 'true';
+    const verbose =
+      parsed.searchParams.get('verbose') === '1' ||
+      parsed.searchParams.get('verbose') === 'true';
 
     const report = await executeCronScan({ mode, forceDaily });
-    sendJson(res, 200, report);
+    sendJson(res, 200, verbose ? report : buildCompactCronResponse(report, mode));
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Gagal menjalankan cron scan IDX';
     sendJson(res, 502, { ok: false, error: message });
