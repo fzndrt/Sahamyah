@@ -29,7 +29,9 @@ const VERCEL_JSON_SNIPPET = `{
     }
   ],
   "rewrites": [
-    { "source": "/api/((?!cron/scan|alerts/test|index).*)", "destination": "/api/index?__path=$1" },
+    { "source": "/api/health", "destination": "/api/index?__path=health" },
+    { "source": "/api/config/:path*", "destination": "/api/index?__path=config/:path*" },
+    { "source": "/api/market/:path*", "destination": "/api/index?__path=market/:path*" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }`;
