@@ -363,7 +363,12 @@ export async function fetchSingleStockAnalysis(
   ihsgReturn20dPct?: number | null,
   macroRadar?: MacroRadarSummary | null,
   ihsgRegime?: 'Bullish' | 'Sideways' | 'Bearish' | null,
-  fundamentals?: StockFundamentals | null
+  fundamentals?: StockFundamentals | null,
+  ihsgContext?: {
+    rsi5?: number | null;
+    changePct?: number | null;
+    distanceToEma20Pct?: number | null;
+  } | null
 ): Promise<StockAnalysis> {
   const symbol = normalizeIdxSymbol(rawSymbol);
   if (!symbol) {
@@ -384,12 +389,21 @@ export async function fetchSingleStockAnalysis(
 
   let ihsgRet = ihsgReturn20dPct;
   let activeRegime = ihsgRegime;
+  let activeIhsgRsi5 = ihsgContext?.rsi5;
+  let activeIhsgChangePct = ihsgContext?.changePct;
+  let activeIhsgDistEma20 = ihsgContext?.distanceToEma20Pct;
   let activeMacro = macroRadar;
   let activeFundamentals = fundamentals;
 
-  if (ihsgRet === undefined || activeMacro === undefined || activeFundamentals === undefined) {
+  if (
+    ihsgRet === undefined ||
+    activeIhsgRsi5 === undefined ||
+    activeMacro === undefined ||
+    activeFundamentals === undefined
+  ) {
+    const needIhsg = ihsgRet === undefined || activeIhsgRsi5 === undefined;
     const [ihsgRes, macroRes, fundRes] = await Promise.all([
-      ihsgRet === undefined
+      needIhsg
         ? fetchResilientOhlcv('^JKSE')
             .then((r) => analyzeIndex(r.candles, 'IHSG', 'Indeks Harga Saham Gabungan'))
             .catch(() => null)
@@ -399,9 +413,16 @@ export async function fetchSingleStockAnalysis(
         ? fetchSingleFundamental(meta.yahooTicker).catch(() => null)
         : Promise.resolve(activeFundamentals),
     ]);
-    if (ihsgRet === undefined) {
-      ihsgRet = ihsgRes?.return20dPct ?? null;
-      activeRegime = ihsgRes?.regime ?? null;
+    if (needIhsg) {
+      if (ihsgRet === undefined) {
+        ihsgRet = ihsgRes?.return20dPct ?? null;
+        activeRegime = ihsgRes?.regime ?? null;
+      }
+      if (activeIhsgRsi5 === undefined) {
+        activeIhsgRsi5 = ihsgRes?.rsi5 ?? null;
+        activeIhsgChangePct = ihsgRes?.changePct ?? null;
+        activeIhsgDistEma20 = ihsgRes?.distanceToEma20Pct ?? null;
+      }
     }
     activeMacro = macroRes;
     activeFundamentals = fundRes;
@@ -411,6 +432,9 @@ export async function fetchSingleStockAnalysis(
   const analysis = analyzeStock(meta.symbol, meta.yahooTicker, meta.name, meta.sector, fetched.candles, {
     ihsgReturn20dPct: ihsgRet,
     ihsgRegime: activeRegime ?? null,
+    ihsgRsi5: activeIhsgRsi5 ?? null,
+    ihsgChangePct: activeIhsgChangePct ?? null,
+    ihsgDistanceToEma20Pct: activeIhsgDistEma20 ?? null,
     macroRadar: activeMacro,
     fundamentals: activeFundamentals ?? null,
     dataProvider: fetched.provider,
@@ -468,6 +492,11 @@ export async function scanIdxMarket(options?: {
   macroRadar = macroOutcome;
 
   // Batch size 14 keeps full 104-stock scan fast (~2-3s) even on Vercel serverless
+  const ihsgCtx = {
+    rsi5: ihsg?.rsi5 ?? null,
+    changePct: ihsg?.changePct ?? null,
+    distanceToEma20Pct: ihsg?.distanceToEma20Pct ?? null,
+  };
   const settled = await runInBatches(requestedSymbols, 14, async (symbol) => {
     return await fetchSingleStockAnalysis(
       symbol,
@@ -475,7 +504,8 @@ export async function scanIdxMarket(options?: {
       ihsg?.return20dPct ?? null,
       macroRadar,
       ihsg?.regime ?? null,
-      fundamentalsMap.get(`${symbol}.JK`) ?? null
+      fundamentalsMap.get(`${symbol}.JK`) ?? null,
+      ihsgCtx
     );
   });
 
@@ -564,6 +594,8 @@ export async function scanIdxMarket(options?: {
       ).length,
       bsjpPriorityCount: stocks.filter((s) => s.bsjp.grade === 'PRIORITAS').length,
       bsjpCandidateCount: stocks.filter((s) => s.bsjp.qualified).length,
+      validated1to4dCount: stocks.filter((s) => s.validated1to4d.qualified).length,
+      validated1to4dWatchCount: stocks.filter((s) => s.validated1to4d.grade === 'PANTAU_DEKAT').length,
       buffettBuyCount: stocks.filter((s) => s.buffett.grade === 'BELI_DISKON').length,
       buffettWatchCount: stocks.filter((s) => s.buffett.grade === 'PANTAU_NILAI').length,
     },
@@ -1399,6 +1431,58 @@ export function buildAlertMessage(report: Omit<CronScanReport, 'notifications'>)
     });
   }
 
+  const validated1to4dItems = (report.validated1to4dCandidates ?? []).filter(
+    (v) => v.grade === 'PRIORITAS_KETAT' || v.grade === 'LOLOS_VALID'
+  );
+  const ihsgRsi5Val = report.ihsg?.rsi5 ?? null;
+  const ihsgDistEma20Val = report.ihsg?.distanceToEma20Pct ?? null;
+  const ihsgCrashWarn =
+    (report.ihsg !== null && report.ihsg.changePct <= -1.5) ||
+    (ihsgDistEma20Val !== null && ihsgDistEma20Val <= -8.0);
+
+  lines.push('');
+  lines.push(
+    `[6] SCREENER VALID DAN RELIABEL 1-4 HARI (Rubber-Band Absorption — ${validated1to4dItems.length}):`
+  );
+  if (ihsgRsi5Val !== null) {
+    const ihsgRsiStatus =
+      ihsgRsi5Val <= 50
+        ? 'Zona Prioritas Ketat (<=50)'
+        : ihsgRsi5Val <= 55
+          ? 'Zona Valid Standar (<=55)'
+          : 'Pucuk Indeks (>55 — Filter Menahan Entry)';
+    lines.push(`  Filter IHSG RSI(5): ${ihsgRsi5Val.toFixed(1)} · ${ihsgRsiStatus}`);
+  }
+  if (ihsgCrashWarn) {
+    lines.push(
+      `  [PERINGATAN CRASH IHSG] Perkecil ukuran posisi & prioritaskan TP cepat +2,5%..+4% pada pantulan H+1/H+2 (CL berbasis EOD Close -6%).`
+    );
+  }
+  if (validated1to4dItems.length > 0) {
+    validated1to4dItems.slice(0, 6).forEach((v) => {
+      const gradeTag = v.grade === 'PRIORITAS_KETAT' ? 'PRIORITAS KETAT' : 'LOLOS VALID';
+      const affordableTag = v.lastClose <= 3000 ? ' [<2Jt]' : '';
+      const lotCost = `${formatRupiah(v.lastClose * 100)}/lot`;
+      const valM = (v.avgValue20Idr / 1e9).toFixed(1);
+      const btPart =
+        v.backtestSampleCount >= 2
+          ? ` · BT6B ATH>=+2% ${v.backtestAthHit2PctRate.toFixed(0)}% (avg +${v.backtestAvgAth4dNetPct.toFixed(1)}%)`
+          : '';
+      lines.push(
+        `- [${gradeTag}]${affordableTag} ${v.symbol} (${formatRupiah(v.lastClose)}, ${lotCost}, ${v.changePct >= 0 ? '+' : ''}${v.changePct.toFixed(1)}%) | Ret10H ${v.return10dPct.toFixed(1)}% · dEMA20 ${v.distanceToEma20Pct.toFixed(1)}% · RSI14 ${v.rsi14.toFixed(1)} · CLV ${v.clvPct}% · Val20 Rp ${valM}M/hr${btPart} | TP1 ${formatRupiah(v.tp1)} (+3%) · TP2 ${formatRupiah(v.tp2)} (+5%) · CL EOD ${formatRupiah(v.eodCutLoss)} (-6%)`
+      );
+    });
+    lines.push(
+      '  Aturan Eksekusi 1-4H: Pilih maks 3-5 saham paling likuid, entry sore/Open H+1, jual bertahap di TP1 (+3%) / TP2 (+5%) saat pantulan H+1..H+4, Time-Stop wajib H+4, CL berbasis EOD Close (-6%).'
+    );
+  } else {
+    const emptyReason =
+      ihsgRsi5Val !== null && ihsgRsi5Val > 55
+        ? `IHSG RSI(5) ${ihsgRsi5Val.toFixed(1)} > 55 (pucuk indeks) — sistem menahan sinyal beli baru sesuai validasi anti-pucuk.`
+        : 'Belum ada emiten likuid (>= Rp 5M/hr) yang lolos 6/6 syarat (Ret10H <= -8%, dEMA20 <= -5%, RSI14 <= 42, Candle Hijau CLV >= 60%, IHSG RSI5 <= 55).';
+    lines.push(`- ${emptyReason}`);
+  }
+
   lines.push('');
   lines.push('Disiplin Cut Loss & verifikasi Broker Summary sebelum eksekusi.');
   return lines.join('\n');
@@ -1698,6 +1782,17 @@ export function buildIntraday5mAlertMessage(
     );
   }
 
+  const validated1to4dLiveLines: string[] = [];
+  for (const v of report.validated1to4dCandidates ?? []) {
+    if (v.grade !== 'PRIORITAS_KETAT' && v.grade !== 'LOLOS_VALID') continue;
+    const gradeTag = v.grade === 'PRIORITAS_KETAT' ? 'PRIORITAS KETAT' : 'LOLOS VALID';
+    const affordableTag = v.lastClose <= 3000 ? ' [<2Jt]' : '';
+    const valM = (v.avgValue20Idr / 1e9).toFixed(1);
+    validated1to4dLiveLines.push(
+      `- [${gradeTag}]${affordableTag} ${v.symbol} (${formatRupiah(v.lastClose)}, ${v.changePct >= 0 ? '+' : ''}${v.changePct.toFixed(1)}%) | Ret10H ${v.return10dPct.toFixed(1)}% · dEMA20 ${v.distanceToEma20Pct.toFixed(1)}% · RSI ${v.rsi14.toFixed(1)} · CLV ${v.clvPct}% · Val Rp ${valM}M/hr | TP1 ${formatRupiah(v.tp1)} (+3%) · TP2 ${formatRupiah(v.tp2)} (+5%) · CL EOD ${formatRupiah(v.eodCutLoss)}`
+    );
+  }
+
   if (
     corporateDangerLines.length === 0 &&
     sellAlarmLines.length === 0 &&
@@ -1705,7 +1800,8 @@ export function buildIntraday5mAlertMessage(
     liveLines.length === 0 &&
     disclosureBreakLines.length === 0 &&
     hundredXGoldenLines.length === 0 &&
-    !hasActiveStealthTrigger
+    !hasActiveStealthTrigger &&
+    validated1to4dLiveLines.length === 0
   ) {
     return null; // Stay completely silent when no genuinely strong signal is firing
   }
@@ -1777,6 +1873,37 @@ export function buildIntraday5mAlertMessage(
     lines.push(`[PELUANG NAIK 1–2 HARI & KEREK PELAN (${Math.min(liveLines.length, 5)})]:`);
     liveLines.slice(0, 5).forEach((item) => lines.push(item.text));
   }
+
+  const intradayIhsgRsi5 = report.ihsg?.rsi5 ?? null;
+  const intradayIhsgCrashWarn =
+    (report.ihsg !== null && report.ihsg.changePct <= -1.5) ||
+    ((report.ihsg?.distanceToEma20Pct ?? 0) <= -8.0);
+  lines.push('');
+  lines.push(`[SCREENER VALID DAN RELIABEL 1-4 HARI (${validated1to4dLiveLines.length})]:`);
+  if (intradayIhsgRsi5 !== null) {
+    lines.push(
+      `  IHSG RSI(5): ${intradayIhsgRsi5.toFixed(1)} (${
+        intradayIhsgRsi5 <= 50
+          ? 'Prioritas Ketat <=50'
+          : intradayIhsgRsi5 <= 55
+            ? 'Valid <=55'
+            : 'Pucuk >55 — Tahan Entry'
+      })${intradayIhsgCrashWarn ? ' · MODE CRASH: Porsi Kecil & TP Cepat H+1/H+2' : ''}`
+    );
+  }
+  if (validated1to4dLiveLines.length > 0) {
+    validated1to4dLiveLines.slice(0, 5).forEach((t) => lines.push(t));
+    lines.push(
+      '  Aturan 1-4H: Prioritaskan saham paling likuid (<=3-5 posisi), TP bertahap +3%/+5% H+1..H+4, Time-Stop H+4, CL EOD Close -6%.'
+    );
+  } else {
+    lines.push(
+      intradayIhsgRsi5 !== null && intradayIhsgRsi5 > 55
+        ? `- IHSG RSI(5) ${intradayIhsgRsi5.toFixed(1)} > 55 (zona pucuk indeks) — menunggu koreksi indeks.`
+        : '- Belum ada saham likuid (>= Rp 5M/hr) yang lolos 6/6 syarat Rubber-Band Absorption saat ini.'
+    );
+  }
+
   lines.push('');
   lines.push(`${regime.sizeNote} Cek Broker Summary & bid/offer sebelum klik Buy/Sell.`);
   return lines.join('\n');
@@ -2073,6 +2200,8 @@ export async function executeCronScan(
       trapBlockedCount: 0,
       bsjpPriorityCount: 0,
       bsjpCandidateCount: 0,
+      validated1to4dCount: 0,
+      validated1to4dWatchCount: 0,
       buffettBuyCount: 0,
       buffettWatchCount: 0,
     },
@@ -2297,6 +2426,37 @@ export async function executeCronScan(
       headline: c.headline,
     }));
 
+  const validated1to4dCandidates = scan.stocks
+    .filter((s) => s.validated1to4d.qualified)
+    .sort((a, b) => {
+      if (a.validated1to4d.grade !== b.validated1to4d.grade) {
+        return a.validated1to4d.grade === 'PRIORITAS_KETAT' ? -1 : 1;
+      }
+      // Match validated portfolio-cap ranking: prioritize highest 20-day liquidity first
+      return b.validated1to4d.avgValue20Idr - a.validated1to4d.avgValue20Idr;
+    })
+    .map((s) => ({
+      symbol: s.symbol,
+      name: s.name,
+      lastClose: s.lastClose,
+      changePct: s.changePct,
+      grade: s.validated1to4d.grade,
+      return10dPct: s.validated1to4d.return10dPct,
+      distanceToEma20Pct: s.validated1to4d.distanceToEma20Pct,
+      rsi14: s.validated1to4d.rsi14,
+      clvPct: s.validated1to4d.clvPct,
+      avgValue20Idr: s.validated1to4d.avgValue20Idr,
+      ihsgRsi5: s.validated1to4d.ihsgRsi5,
+      ihsgCrashCaution: s.validated1to4d.ihsgCrashCaution,
+      tp1: s.validated1to4d.plan.tp1,
+      tp2: s.validated1to4d.plan.tp2,
+      eodCutLoss: s.validated1to4d.plan.eodCutLoss,
+      backtestSampleCount: s.validated1to4d.backtest.sampleCount,
+      backtestAthHit2PctRate: s.validated1to4d.backtest.athHit2PctRate,
+      backtestAvgAth4dNetPct: s.validated1to4d.backtest.avgAth4dNetPct,
+      headline: s.validated1to4d.headline,
+    }));
+
   const baseReport = {
     ok: scan.stocks.length > 0,
     executedAt: scan.scannedAt,
@@ -2318,6 +2478,7 @@ export async function executeCronScan(
     buffettCandidates,
     dayTradeCandidates,
     exitAlerts,
+    validated1to4dCandidates,
     ipoRadar: ipoDiscovery
       ? {
           exitAlerts: (ipoDiscovery.exitAlerts ?? []).map((i) => ({
@@ -2607,6 +2768,7 @@ export function buildCompactCronResponse(
       ? {
           lastClose: report.ihsg.lastClose,
           changePct: report.ihsg.changePct,
+          rsi5: report.ihsg.rsi5 ?? null,
           regime: report.ihsg.regime,
         }
       : null,
@@ -2619,6 +2781,7 @@ export function buildCompactCronResponse(
       hundredX: report.hundredXRadar?.length ?? 0,
       stealthBase: report.stealthBaseRadar?.length ?? 0,
       exitAlerts: report.exitAlerts.length,
+      validated1to4d: report.validated1to4dCandidates?.length ?? 0,
     },
     notifications: report.notifications,
   };

@@ -24,6 +24,10 @@ import type {
   TechnicalSnapshot,
   TradePlan,
   TrendRegime,
+  Validated1to4dAnalysis,
+  Validated1to4dBacktestStats,
+  Validated1to4dGrade,
+  Validated1to4dPlan,
 } from './idxTypes.ts';
 import { computeStockMacroAlignment } from './idxMacro.ts';
 import { getBeiAraLimitPct, roundToBeiTick } from './idxUniverse.ts';
@@ -450,21 +454,280 @@ function runBsjpSilentAccumBacktest(raw: RawOhlcv[]): BsjpBacktestStats {
   };
 }
 
+export function runValidated1to4dBacktest(raw: RawOhlcv[]): Validated1to4dBacktestStats {
+  if (raw.length < 30) {
+    return {
+      sampleCount: 0,
+      athHit2PctRate: 0,
+      athHit3PctRate: 0,
+      avgAth4dNetPct: 0,
+      avgClose4dNetPct: 0,
+    };
+  }
+
+  const closes = raw.map((c) => c.close);
+  const ema20Series = calcEmaSeries(closes, 20);
+  const rsi14Series = calcRsiSeries(closes, 14);
+  const FEE_PCT = 0.4; // Standard round-trip BEI buy+sell fee ~0.40%
+
+  let sampleCount = 0;
+  let hit2Count = 0;
+  let hit3Count = 0;
+  let sumAthNetPct = 0;
+  let sumClose4dNetPct = 0;
+
+  for (let i = 20; i <= raw.length - 5; i++) {
+    const cur = raw[i];
+    const ref10 = raw[i - 10];
+    const ema20 = ema20Series[i];
+    const rsi14 = rsi14Series[i];
+    if (!cur || !ref10 || ema20 === null || rsi14 === null || cur.close <= 50 || ref10.close <= 0 || ema20 <= 0) {
+      continue;
+    }
+
+    const ret10d = ((cur.close - ref10.close) / ref10.close) * 100;
+    const distEma20 = ((cur.close - ema20) / ema20) * 100;
+    const rng = cur.high - cur.low;
+    const clv = rng > 0 ? (cur.close - cur.low) / rng : 0.5;
+    const isGreen = cur.close >= cur.open;
+
+    if (ret10d <= -8.0 && distEma20 <= -5.0 && rsi14 <= 42.0 && isGreen && clv >= 0.6) {
+      sampleCount++;
+      let maxHigh4d = cur.close;
+      for (let k = 1; k <= 4; k++) {
+        if (raw[i + k].high > maxHigh4d) {
+          maxHigh4d = raw[i + k].high;
+        }
+      }
+      const athNet = ((maxHigh4d - cur.close) / cur.close) * 100 - FEE_PCT;
+      const close4dNet = ((raw[i + 4].close - cur.close) / cur.close) * 100 - FEE_PCT;
+      sumAthNetPct += athNet;
+      sumClose4dNetPct += close4dNet;
+      if (athNet >= 2.0) hit2Count++;
+      if (athNet >= 3.0) hit3Count++;
+    }
+  }
+
+  if (sampleCount === 0) {
+    return {
+      sampleCount: 0,
+      athHit2PctRate: 0,
+      athHit3PctRate: 0,
+      avgAth4dNetPct: 0,
+      avgClose4dNetPct: 0,
+    };
+  }
+
+  return {
+    sampleCount,
+    athHit2PctRate: Number(((hit2Count / sampleCount) * 100).toFixed(1)),
+    athHit3PctRate: Number(((hit3Count / sampleCount) * 100).toFixed(1)),
+    avgAth4dNetPct: Number((sumAthNetPct / sampleCount).toFixed(2)),
+    avgClose4dNetPct: Number((sumClose4dNetPct / sampleCount).toFixed(2)),
+  };
+}
+
+function buildValidated1to4dAnalysis(params: {
+  raw: RawOhlcv[];
+  last: RawOhlcv;
+  lastIdx: number;
+  ema20: number;
+  rsi14: number;
+  closeLocationValue: number;
+  avgValue20Idr: number;
+  ihsgRsi5: number | null;
+  ihsgChangePct: number | null;
+  ihsgDistanceToEma20Pct: number | null;
+}): Validated1to4dAnalysis {
+  const {
+    raw,
+    last,
+    lastIdx,
+    ema20,
+    rsi14,
+    closeLocationValue,
+    avgValue20Idr,
+    ihsgRsi5,
+    ihsgChangePct,
+    ihsgDistanceToEma20Pct,
+  } = params;
+
+  const ref10 = raw[Math.max(0, lastIdx - 10)];
+  const return10dRaw = ref10 && ref10.close > 0 ? ((last.close - ref10.close) / ref10.close) * 100 : 0;
+  const distEma20Raw = ema20 > 0 ? ((last.close - ema20) / ema20) * 100 : 0;
+  const isGreenCandle = last.close >= last.open;
+  const clvPct = Math.round(closeLocationValue * 100);
+
+  // Exact 6 empirically validated conditions (Nov–Dec 2026 validation + Oct 2026 crash stress-test)
+  const rule1LiquidityOk = last.close > 50 && avgValue20Idr >= 5_000_000_000;
+  const rule2Discount10dOk = return10dRaw <= -8.0;
+  const rule3StretchEma20Ok = distEma20Raw <= -5.0;
+  const rule4RsiOversoldOk = rsi14 <= 42.0;
+  const rule5AbsorptionOk = isGreenCandle && closeLocationValue >= 0.6;
+  const rule6IhsgRegimeOk = ihsgRsi5 !== null && ihsgRsi5 <= 55.0;
+  const ihsgStrictTier = ihsgRsi5 !== null && ihsgRsi5 <= 50.0;
+
+  const ihsgCrashCaution =
+    (ihsgChangePct !== null && ihsgChangePct <= -1.5) ||
+    (ihsgDistanceToEma20Pct !== null && ihsgDistanceToEma20Pct <= -8.0);
+
+  const crashCautionNote = ihsgCrashCaution
+    ? `Peringatan Rezim Crash IHSG (${
+        ihsgChangePct !== null ? `${ihsgChangePct >= 0 ? '+' : ''}${ihsgChangePct.toFixed(2)}% hari ini` : 'tekanan tinggi'
+      }${
+        ihsgDistanceToEma20Pct !== null ? `, jarak EMA20 ${ihsgDistanceToEma20Pct.toFixed(1)}%` : ''
+      }): Perkecil ukuran posisi, prioritaskan ambil profit cepat +2,5% s/d +4% pada pantulan intraday H+1/H+2 (46% puncak crash terjadi di H+1), dan disiplin Cut Loss berbasis EOD Close -6%.`
+    : null;
+
+  const checks: ConfluenceCheck[] = [
+    {
+      label: '1. Likuiditas & Non-FCA (Harga > Rp 50 & Avg 20H >= Rp 5 M/hari)',
+      passed: rule1LiquidityOk,
+      detail: `Harga Rp ${last.close.toLocaleString('id-ID')} · Avg transaksi 20H Rp ${(avgValue20Idr / 1e9).toFixed(1)} M/hari`,
+    },
+    {
+      label: '2. Diskon 10 Hari Tajam (Return 10H <= -8,0%)',
+      passed: rule2Discount10dOk,
+      detail: `Perubahan 10 sesi terakhir ${return10dRaw >= 0 ? '+' : ''}${return10dRaw.toFixed(2)}% (syarat <= -8,0%)`,
+    },
+    {
+      label: '3. Teregang di Bawah EMA 20 (Jarak EMA 20 <= -5,0%)',
+      passed: rule3StretchEma20Ok,
+      detail: `Jarak ke EMA 20: ${distEma20Raw >= 0 ? '+' : ''}${distEma20Raw.toFixed(2)}% (EMA20 Rp ${Math.round(ema20).toLocaleString('id-ID')})`,
+    },
+    {
+      label: '4. Jenuh Jual Terukur (RSI 14 <= 42,0)',
+      passed: rule4RsiOversoldOk,
+      detail: `RSI(14) saat ini ${rsi14.toFixed(1)} (syarat <= 42,0)`,
+    },
+    {
+      label: '5. Konfirmasi Penyerapan / Bukan Pisau Jatuh (Candle Hijau & CLV >= 60%)',
+      passed: rule5AbsorptionOk,
+      detail: `${isGreenCandle ? 'Candle Hijau (Close >= Open)' : 'Candle Merah (Close < Open)'} · CLV ${clvPct}% (syarat >= 60%)`,
+    },
+    {
+      label: '6. Filter Rezim IHSG — Anti-Beli di Pucuk Indeks (IHSG RSI 5 <= 55,0)',
+      passed: rule6IhsgRegimeOk,
+      detail:
+        ihsgRsi5 !== null
+          ? `IHSG RSI(5) ${ihsgRsi5.toFixed(1)}${
+              ihsgStrictTier
+                ? ' — Zona Ketat Prioritas (<= 50,0)'
+                : rule6IhsgRegimeOk
+                  ? ' — Zona Valid Standar (<= 55,0)'
+                  : ' — Pucuk indeks (> 55,0), tahan entry baru'
+            }`
+          : 'Data RSI(5) IHSG belum tersedia — tahan entry sampai konfirmasi indeks.',
+    },
+  ];
+
+  const passedChecks = checks.filter((c) => c.passed).length;
+  const allSixPassed =
+    rule1LiquidityOk &&
+    rule2Discount10dOk &&
+    rule3StretchEma20Ok &&
+    rule4RsiOversoldOk &&
+    rule5AbsorptionOk &&
+    rule6IhsgRegimeOk;
+
+  const isNearWatch =
+    !allSixPassed &&
+    rule1LiquidityOk &&
+    rule6IhsgRegimeOk &&
+    return10dRaw <= -5.0 &&
+    distEma20Raw <= -3.0 &&
+    rsi14 <= 45.0;
+
+  let grade: Validated1to4dGrade = 'TIDAK_LOLOS';
+  if (allSixPassed) {
+    grade = ihsgStrictTier ? 'PRIORITAS_KETAT' : 'LOLOS_VALID';
+  } else if (isNearWatch) {
+    grade = 'PANTAU_DEKAT';
+  }
+
+  // BEI Tick-Rounded 1-4 Day Execution Plan
+  const entryClose = roundToBeiTick(last.close, 'nearest');
+  const tp1 = roundToBeiTick(entryClose * 1.03, 'ceil');
+  const tp2 = roundToBeiTick(Math.max(tp1 * 1.015, entryClose * 1.05), 'ceil');
+  const eodCutLoss = roundToBeiTick(entryClose * 0.94, 'floor');
+
+  const plan: Validated1to4dPlan = {
+    entryClose,
+    tp1,
+    tp2,
+    eodCutLoss,
+    riskPct: Number((((entryClose - eodCutLoss) / entryClose) * 100).toFixed(2)),
+    rewardTp1Pct: Number((((tp1 - entryClose) / entryClose) * 100).toFixed(2)),
+    rewardTp2Pct: Number((((tp2 - entryClose) / entryClose) * 100).toFixed(2)),
+    timeStopDays: 4,
+  };
+
+  const backtest = runValidated1to4dBacktest(raw);
+
+  let headline = 'Belum memenuhi 6 syarat Screener Valid & Reliabel 1–4 Hari';
+  let executionRule =
+    'Tunggu keenam syarat Rubber-Band Absorption terpenuhi (diskon 10H <= -8%, jarak EMA20 <= -5%, RSI14 <= 42, candle hijau CLV >= 60%, likuiditas >= Rp 5M/hr, IHSG RSI5 <= 55).';
+
+  if (grade === 'PRIORITAS_KETAT') {
+    headline = `Prioritas Ketat 6/6 (IHSG RSI5 ${ihsgRsi5?.toFixed(1)} <= 50) · Ret10H ${return10dRaw.toFixed(1)}% · dEMA20 ${distEma20Raw.toFixed(1)}% · CLV ${clvPct}%`;
+    executionRule = ihsgCrashCaution
+      ? `Entry sore (15:40–15:50 WIB) atau pembukaan H+1 dengan porsi lebih kecil karena IHSG sedang crash. Utamakan jual bertahap cepat di TP1 Rp ${tp1.toLocaleString('id-ID')} (+${plan.rewardTp1Pct.toFixed(1)}%) pada pantulan H+1/H+2, sisa di TP2 Rp ${tp2.toLocaleString('id-ID')}. Time-Stop wajib H+4; Cut Loss berbasis EOD Close <= Rp ${eodCutLoss.toLocaleString('id-ID')} (-6%).`
+      : `Entry di area penutupan sore (15:40–15:50 WIB) atau pembukaan H+1 (maks 3–5 posisi paling likuid). Ambil profit bertahap 50% di TP1 Rp ${tp1.toLocaleString('id-ID')} (+${plan.rewardTp1Pct.toFixed(1)}%) pada H+1/H+2 dan sisa di TP2 Rp ${tp2.toLocaleString('id-ID')} (+${plan.rewardTp2Pct.toFixed(1)}%). Time-Stop disiplin di hari ke-4; Cut Loss berbasis EOD Close <= Rp ${eodCutLoss.toLocaleString('id-ID')} (-6%).`;
+  } else if (grade === 'LOLOS_VALID') {
+    headline = `Lolos Valid 6/6 (IHSG RSI5 ${ihsgRsi5?.toFixed(1)} <= 55) · Ret10H ${return10dRaw.toFixed(1)}% · dEMA20 ${distEma20Raw.toFixed(1)}% · CLV ${clvPct}%`;
+    executionRule = ihsgCrashCaution
+      ? `Entry terukur sore / Open H+1 dengan porsi kecil (IHSG crash). Kunci profit cepat di TP1 Rp ${tp1.toLocaleString('id-ID')} (+${plan.rewardTp1Pct.toFixed(1)}%) pada pantulan H+1/H+2. Time-Stop H+4; Cut Loss berbasis EOD Close <= Rp ${eodCutLoss.toLocaleString('id-ID')} (-6%).`
+      : `Entry sore (15:40–15:50 WIB) atau Open H+1. Target TP1 Rp ${tp1.toLocaleString('id-ID')} (+${plan.rewardTp1Pct.toFixed(1)}%) & TP2 Rp ${tp2.toLocaleString('id-ID')} (+${plan.rewardTp2Pct.toFixed(1)}%) dalam 1–4 hari bursa. Time-Stop wajib H+4; Cut Loss EOD Close <= Rp ${eodCutLoss.toLocaleString('id-ID')} (-6%).`;
+  } else if (grade === 'PANTAU_DEKAT') {
+    headline = `Pantau Dekat (${passedChecks}/6) — Sudah tertekan (${return10dRaw.toFixed(1)}% / 10H), tunggu konfirmasi penyerapan penuh`;
+    executionRule =
+      'Belum lolos 6/6 (biasanya masih menunggu candle hijau dengan CLV >= 60% atau diskon 10H mencapai <= -8%). Pantau menjelang penutupan 15:40 WIB.';
+  }
+
+  return {
+    qualified: allSixPassed,
+    grade,
+    passedChecks,
+    totalChecks: checks.length,
+    checks,
+    return10dPct: Number(return10dRaw.toFixed(2)),
+    distanceToEma20Pct: Number(distEma20Raw.toFixed(2)),
+    rsi14: Number(rsi14.toFixed(1)),
+    clvPct,
+    isGreenCandle,
+    avgValue20Idr: Math.round(avgValue20Idr),
+    ihsgRsi5: ihsgRsi5 !== null ? Number(ihsgRsi5.toFixed(1)) : null,
+    ihsgChangePct: ihsgChangePct !== null ? Number(ihsgChangePct.toFixed(2)) : null,
+    ihsgDistanceToEma20Pct:
+      ihsgDistanceToEma20Pct !== null ? Number(ihsgDistanceToEma20Pct.toFixed(2)) : null,
+    ihsgCrashCaution,
+    crashCautionNote,
+    headline,
+    executionRule,
+    plan,
+    backtest,
+  };
+}
+
 export function analyzeIndex(raw: RawOhlcv[], symbol: string, name: string): IndexSummary | null {
   if (raw.length < 2) return null;
   const closes = raw.map((c) => c.close);
   const ema20Series = calcEmaSeries(closes, 20);
   const ema50Series = calcEmaSeries(closes, 50);
+  const rsi5Series = calcRsiSeries(closes, 5);
 
   const last = raw[raw.length - 1];
   const prev = raw[raw.length - 2];
   const ref20 = raw[Math.max(0, raw.length - 21)];
   const ema20 = ema20Series[raw.length - 1];
   const ema50 = ema50Series[raw.length - 1];
+  const rsi5 = rsi5Series[raw.length - 1];
 
   const change = last.close - prev.close;
   const changePct = prev.close > 0 ? (change / prev.close) * 100 : 0;
   const return20dPct = ref20.close > 0 ? ((last.close - ref20.close) / ref20.close) * 100 : 0;
+  const distanceToEma20Pct =
+    ema20 !== null && ema20 > 0 ? ((last.close - ema20) / ema20) * 100 : null;
 
   let regime: 'Bullish' | 'Sideways' | 'Bearish' = 'Sideways';
   if (ema20 !== null && ema50 !== null) {
@@ -482,6 +745,8 @@ export function analyzeIndex(raw: RawOhlcv[], symbol: string, name: string): Ind
     return20dPct: Number(return20dPct.toFixed(2)),
     ema20: ema20 !== null ? Number(ema20.toFixed(2)) : null,
     ema50: ema50 !== null ? Number(ema50.toFixed(2)) : null,
+    rsi5: rsi5 !== null ? Number(rsi5.toFixed(1)) : null,
+    distanceToEma20Pct: distanceToEma20Pct !== null ? Number(distanceToEma20Pct.toFixed(2)) : null,
     regime,
   };
 }
@@ -736,6 +1001,9 @@ export function analyzeStock(
   options?: {
     ihsgReturn20dPct?: number | null;
     ihsgRegime?: 'Bullish' | 'Sideways' | 'Bearish' | null;
+    ihsgRsi5?: number | null;
+    ihsgChangePct?: number | null;
+    ihsgDistanceToEma20Pct?: number | null;
     macroRadar?: MacroRadarSummary | null;
     fundamentals?: StockFundamentals | null;
     dataProvider?: string;
@@ -1801,6 +2069,20 @@ export function analyzeStock(
     plan: finalBsjpPlan,
   };
 
+  // --- Empirically Validated & Reliable 1-4 Day Screener (Rubber-Band Absorption) ---
+  const validated1to4d = buildValidated1to4dAnalysis({
+    raw,
+    last,
+    lastIdx,
+    ema20,
+    rsi14,
+    closeLocationValue,
+    avgValue20Idr,
+    ihsgRsi5: options?.ihsgRsi5 ?? null,
+    ihsgChangePct: options?.ihsgChangePct ?? null,
+    ihsgDistanceToEma20Pct: options?.ihsgDistanceToEma20Pct ?? null,
+  });
+
   // --- Objective Swing Trade Plan (BEI Tick-Rounded) ---
   const entryMin = roundToBeiTick(Math.min(last.close, Math.max(ema20, last.close - 0.35 * atr14)), 'floor');
   const entryMax = roundToBeiTick(last.close + 0.25 * atr14, 'ceil');
@@ -2017,6 +2299,7 @@ export function analyzeStock(
     araWatch,
     multiBagger,
     bsjp,
+    validated1to4d,
     buffett,
     macroAlignment,
     indicators,

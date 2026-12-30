@@ -163,6 +163,54 @@ export interface BsjpAnalysis {
   plan: BsjpPlan;
 }
 
+export type Validated1to4dGrade =
+  | 'PRIORITAS_KETAT'
+  | 'LOLOS_VALID'
+  | 'PANTAU_DEKAT'
+  | 'TIDAK_LOLOS';
+
+export interface Validated1to4dPlan {
+  entryClose: number;
+  tp1: number; // +3% quick rebound H+1/H+2 (BEI tick-rounded)
+  tp2: number; // +5% swing target H+3/H+4 (BEI tick-rounded)
+  eodCutLoss: number; // -6% EOD Close Cut Loss (anti-whipsaw intraday)
+  riskPct: number;
+  rewardTp1Pct: number;
+  rewardTp2Pct: number;
+  timeStopDays: number;
+}
+
+export interface Validated1to4dBacktestStats {
+  sampleCount: number; // Historical Rubber-Band triggers on this ticker (6M)
+  athHit2PctRate: number; // % hitting >= +2% net (after 0.4% BEI fee) within 1-4 trading days
+  athHit3PctRate: number; // % hitting >= +3% net within 1-4 trading days
+  avgAth4dNetPct: number; // Avg max high return 1-4D net of 0.4% fee
+  avgClose4dNetPct: number; // Avg close H+4 return net of 0.4% fee
+}
+
+export interface Validated1to4dAnalysis {
+  qualified: boolean; // True ONLY when all 6/6 empirically validated rules pass
+  grade: Validated1to4dGrade;
+  passedChecks: number;
+  totalChecks: number;
+  checks: ConfluenceCheck[];
+  return10dPct: number;
+  distanceToEma20Pct: number;
+  rsi14: number;
+  clvPct: number;
+  isGreenCandle: boolean;
+  avgValue20Idr: number;
+  ihsgRsi5: number | null;
+  ihsgChangePct: number | null;
+  ihsgDistanceToEma20Pct: number | null;
+  ihsgCrashCaution: boolean;
+  crashCautionNote: string | null;
+  headline: string;
+  executionRule: string;
+  plan: Validated1to4dPlan;
+  backtest: Validated1to4dBacktestStats;
+}
+
 export interface MacroDriverItem {
   id: 'USDIDR' | 'GOLD' | 'OIL' | 'SP500' | 'US10Y';
   symbol: string;
@@ -260,6 +308,7 @@ export interface StockAnalysis {
   araWatch: AraWatchInfo;
   multiBagger: MultiBaggerAnalysis;
   bsjp: BsjpAnalysis;
+  validated1to4d: Validated1to4dAnalysis;
   buffett: BuffettAnalysis;
   macroAlignment: StockMacroAlignment;
   indicators: TechnicalSnapshot;
@@ -279,6 +328,8 @@ export interface IndexSummary {
   return20dPct: number;
   ema20: number | null;
   ema50: number | null;
+  rsi5?: number | null;
+  distanceToEma20Pct?: number | null;
   regime: 'Bullish' | 'Sideways' | 'Bearish';
 }
 
@@ -303,6 +354,8 @@ export interface MarketScanResponse {
     trapBlockedCount: number;
     bsjpPriorityCount: number;
     bsjpCandidateCount: number;
+    validated1to4dCount: number;
+    validated1to4dWatchCount: number;
     buffettBuyCount: number;
     buffettWatchCount: number;
   };
@@ -668,6 +721,27 @@ export interface CronScanReport {
     firstSignalPrice?: number | null;
     gainSinceFirstSignalPct?: number | null;
     sourceUrl: string | null;
+  }>;
+  validated1to4dCandidates?: Array<{
+    symbol: string;
+    name: string;
+    lastClose: number;
+    changePct: number;
+    grade: Validated1to4dGrade;
+    return10dPct: number;
+    distanceToEma20Pct: number;
+    rsi14: number;
+    clvPct: number;
+    avgValue20Idr: number;
+    ihsgRsi5: number | null;
+    ihsgCrashCaution: boolean;
+    tp1: number;
+    tp2: number;
+    eodCutLoss: number;
+    backtestSampleCount: number;
+    backtestAthHit2PctRate: number;
+    backtestAvgAth4dNetPct: number;
+    headline: string;
   }>;
 }
 

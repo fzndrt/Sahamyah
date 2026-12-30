@@ -15,7 +15,7 @@ import {
 import { MacroRadarStrip } from './MacroRadarStrip.tsx';
 import { StockDetailPanel } from './StockDetailPanel.tsx';
 
-type FilterTab = 'ALL' | SignalStatus | 'MULTI_BAGGER' | 'ARA_WATCH';
+type FilterTab = 'ALL' | SignalStatus | 'VALID_1_4D' | 'MULTI_BAGGER' | 'ARA_WATCH';
 type SortKey = 'signal' | 'changePct' | 'confluence' | 'cmf20' | 'riskReward' | 'volumeRatio';
 
 interface ScreenerViewProps {
@@ -69,7 +69,9 @@ export function ScreenerView({
     const q = searchQuery.trim().toLowerCase();
 
     const list = scanData.stocks.filter((s) => {
-      if (filterTab === 'ARA_WATCH') {
+      if (filterTab === 'VALID_1_4D') {
+        if (!s.validated1to4d.qualified) return false;
+      } else if (filterTab === 'ARA_WATCH') {
         if (!s.araWatch.isCandidate) return false;
       } else if (filterTab === 'MULTI_BAGGER') {
         if (!s.multiBagger.isCandidate) return false;
@@ -287,6 +289,7 @@ export function ScreenerView({
               [
                 { id: 'ALL', label: `Semua (${scanData?.stocks.length ?? 0})` },
                 { id: 'SETUP_BELI', label: `Setup Beli (${summary?.setupBeliCount ?? 0})` },
+                { id: 'VALID_1_4D', label: `Valid 1–4H (${summary?.validated1to4dCount ?? 0})` },
                 { id: 'MULTI_BAGGER', label: `Multi-Bagger (${summary?.multiBaggerCount ?? 0})` },
                 { id: 'ARA_WATCH', label: `Radar ARA (${summary?.araWatchCount ?? 0})` },
                 { id: 'ALERT_KELUAR', label: `Alert Keluar (${summary?.alertKeluarCount ?? 0})` },
@@ -498,6 +501,11 @@ export function ScreenerView({
                       <td className="px-3 py-2.5">
                         <div className={`font-semibold ${getSignalTextClass(stock.signal)}`}>
                           {getSignalLabel(stock.signal)}
+                          {stock.validated1to4d.qualified && (
+                            <span className="ml-2 font-normal text-emerald-700 dark:text-emerald-400">
+                              · Valid 1–4H (6/6)
+                            </span>
+                          )}
                           {stock.multiBagger.isCandidate && (
                             <span
                               className={`ml-2 font-normal ${

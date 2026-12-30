@@ -11,6 +11,7 @@ import {
   Rocket,
   Server,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   X,
   Zap,
@@ -31,9 +32,11 @@ import { IpoRadarView } from './components/IpoRadarView.tsx';
 import { PortfolioRiskView } from './components/PortfolioRiskView.tsx';
 import { PreSurgeRadarView } from './components/PreSurgeRadarView.tsx';
 import { ScreenerView } from './components/ScreenerView.tsx';
+import { Validated1to4dView } from './components/Validated1to4dView.tsx';
 
 type NavTab =
   | 'screener'
+  | 'validated1to4d'
   | 'daytrade'
   | 'bsjp'
   | 'presurge'
@@ -50,6 +53,7 @@ const LAST_SCAN_STORAGE_KEY = 'pilar_idx_last_scan_v1';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'screener', label: 'Screener Swing', icon: Activity },
+  { id: 'validated1to4d', label: 'Screener Valid 1–4H', icon: ShieldCheck },
   { id: 'daytrade', label: 'Day Trader 5m', icon: Zap },
   { id: 'bsjp', label: 'Screener BSJP', icon: Clock },
   { id: 'presurge', label: 'Peluang 1–2 Hari', icon: Crosshair },
@@ -77,7 +81,14 @@ function loadCachedScanFallback(): MarketScanResponse | null {
     const raw = localStorage.getItem(LAST_SCAN_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as MarketScanResponse;
-    if (!parsed || !Array.isArray(parsed.stocks) || parsed.stocks.length === 0) return null;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.stocks) ||
+      parsed.stocks.length === 0 ||
+      !parsed.stocks[0]?.validated1to4d
+    ) {
+      return null;
+    }
     return {
       ...parsed,
       cached: true,
@@ -229,6 +240,8 @@ export default function App() {
               trapBlockedCount: stock.manipulationFlags.length > 0 ? 1 : 0,
               bsjpPriorityCount: stock.bsjp.grade === 'PRIORITAS' ? 1 : 0,
               bsjpCandidateCount: stock.bsjp.qualified ? 1 : 0,
+              validated1to4dCount: stock.validated1to4d.qualified ? 1 : 0,
+              validated1to4dWatchCount: stock.validated1to4d.grade === 'PANTAU_DEKAT' ? 1 : 0,
               buffettBuyCount: stock.buffett.grade === 'BELI_DISKON' ? 1 : 0,
               buffettWatchCount: stock.buffett.grade === 'PANTAU_NILAI' ? 1 : 0,
             },
@@ -253,6 +266,10 @@ export default function App() {
             ).length,
             bsjpPriorityCount: nextStocks.filter((s) => s.bsjp.grade === 'PRIORITAS').length,
             bsjpCandidateCount: nextStocks.filter((s) => s.bsjp.qualified).length,
+            validated1to4dCount: nextStocks.filter((s) => s.validated1to4d.qualified).length,
+            validated1to4dWatchCount: nextStocks.filter(
+              (s) => s.validated1to4d.grade === 'PANTAU_DEKAT'
+            ).length,
             buffettBuyCount: nextStocks.filter((s) => s.buffett.grade === 'BELI_DISKON').length,
             buffettWatchCount: nextStocks.filter((s) => s.buffett.grade === 'PANTAU_NILAI').length,
           },
@@ -383,6 +400,11 @@ export default function App() {
                   <Icon className="h-4 w-4 shrink-0" />
                   <span>{item.label}</span>
                 </span>
+                {item.id === 'validated1to4d' && (scanData?.summary.validated1to4dCount ?? 0) > 0 && (
+                  <span className="font-mono text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {scanData?.summary.validated1to4dCount}
+                  </span>
+                )}
                 {item.id === 'alerts' && urgentPositionCount > 0 && (
                   <span className="font-mono text-xs font-semibold tabular-nums text-red-600 dark:text-red-400">
                     {urgentPositionCount}
@@ -458,6 +480,16 @@ export default function App() {
               onAddToPortfolio={handleAddFromDetail}
               trackedSymbols={trackedSymbols}
               onRetry={() => fetchMarketScan(true)}
+            />
+          )}
+
+          {activeTab === 'validated1to4d' && (
+            <Validated1to4dView
+              stocks={scanData?.stocks ?? []}
+              ihsg={scanData?.ihsg ?? null}
+              loading={loading}
+              onInspectStock={handleInspectStock}
+              onAddToPortfolio={handleAddFromDetail}
             />
           )}
 
